@@ -1,0 +1,17 @@
+{
+  "name": "glpm-diagnostics",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@lucide/vue": "1.87.0",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.1",
+    "vite": "7.3.8"
+  }
+}

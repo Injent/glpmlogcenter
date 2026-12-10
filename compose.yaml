@@ -1,0 +1,26 @@
+services:
+  logcenter:
+    image: ${LOGCENTER_IMAGE:-logcenter:local}
+    restart: unless-stopped
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:${LOGCENTER_PORT:-8080}:8080"
+    environment:
+      LISTEN_ADDR: 0.0.0.0:8080
+      SQLITE_PATH: /var/lib/logcenter/logcenter.db
+      APP_SIGNING_KEY: ${APP_SIGNING_KEY:?Set APP_SIGNING_KEY}
+      OPERATOR_KEYS: ${OPERATOR_KEYS:?Set OPERATOR_KEYS}
+      CI_KEYS: ${CI_KEYS:?Set CI_KEYS}
+      DATABASE_URL: ${DATABASE_URL:-}
+      APP_TOKEN_ISSUER: ${APP_TOKEN_ISSUER:-glpm}
+    volumes:
+      - data:/var/lib/logcenter
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, "3", --output, /dev/null, http://127.0.0.1:8080/healthz]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  data:
