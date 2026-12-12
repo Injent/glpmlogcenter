@@ -37,13 +37,45 @@ def ssh_command(value):
     return image(value[len("deploy "):])
 
 
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return result
+
+
+def validate_credentials(raw):
+    if not isinstance(raw, str) or len(raw.encode()) > 49152:
+        raise ValueError("Invalid LOGCENTER_CREDENTIALS size")
+    values = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(values, dict) or set(values) != {"APP_SIGNING_KEY", "OPERATOR_KEYS", "CI_KEYS"}:
+        raise ValueError("Invalid LOGCENTER_CREDENTIALS fields")
+    signing = values["APP_SIGNING_KEY"]
+    if not isinstance(signing, str) or len(signing.encode()) < 32 or "\x00" in signing:
+        raise ValueError("Invalid APP_SIGNING_KEY")
+    seen = {signing}
+    for group in ("OPERATOR_KEYS", "CI_KEYS"):
+        keys = values[group]
+        if not isinstance(keys, dict) or not keys:
+            raise ValueError(f"Expected a nonempty object for {group}")
+        for name, token in keys.items():
+            if not name.strip() or len(name.encode()) > 128 or "\x00" in name:
+                raise ValueError(f"Invalid name in {group}")
+            if (not isinstance(token, str) or len(token.encode()) < 32 or token in seen
+                    or any(c in token for c in " \t\r\n\x00")):
+                raise ValueError(f"Invalid or reused token in {group}")
+            seen.add(token)
+
+
 def credentials(stream):
-    raw = stream.read(16385)
-    if len(raw) > 16384:
-        raise ValueError("Registry credentials are too large")
-    data = json.loads(raw)
-    if not isinstance(data, dict) or set(data) != {"username", "token"}:
-        raise ValueError("Expected registry username and short-lived token")
+    # Allow for JSON escaping of the 48 KiB secret plus the short-lived registry token.
+    raw = stream.read(110001)
+    if len(raw) > 110000:
+        raise ValueError("Deployment input is too large")
+    data = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict) or set(data) != {"username", "token", "credentials"}:
+        raise ValueError("Expected registry login and LOGCENTER_CREDENTIALS")
+    validate_credentials(data["credentials"])
     if not isinstance(data["username"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", data["username"]):
         raise ValueError("Invalid registry username")
     if not isinstance(data["token"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]{20,8192}", data["token"]):
@@ -66,11 +98,14 @@ def run(args, env, timeout=60, **kwargs):
     return result
 
 
-def state_write(path, value):
+def state_write(path, value, credentials_json=None):
+    release = {"image": image(value)}
+    if credentials_json is not None:
+        release["credentials"] = credentials_json
     fd, temporary = tempfile.mkstemp(prefix=".current-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as stream:
-            json.dump({"image": image(value)}, stream)
+            json.dump(release, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -82,7 +117,11 @@ def state_write(path, value):
 def state_read(path):
     if not path.exists():
         return None
-    return image(json.loads(path.read_text())["image"])
+    release = json.loads(path.read_text())
+    image(release["image"])
+    if "credentials" in release:
+        validate_credentials(release["credentials"])
+    return release
 
 
 def health(port):
@@ -150,18 +189,18 @@ def deploy(target, auth, config, state, env):
             run(["/usr/bin/podman", "pull", "--authfile", str(authfile), target], env, timeout=240)
         backup_database(config, state, env)
         run(["/usr/bin/systemctl", "--user", "stop", SERVICE], env)
-        state_write(current, target)
         try:
+            state_write(current, target, auth["credentials"])
             run(["/usr/bin/systemctl", "--user", "reset-failed", SERVICE], env)
             run(["/usr/bin/systemctl", "--user", "start", SERVICE], env)
             wait_healthy(env, config["port"], target)
         except Exception:
             run(["/usr/bin/systemctl", "--user", "stop", SERVICE], env)
             if previous:
-                state_write(current, previous)
+                state_write(current, previous["image"], previous.get("credentials"))
                 run(["/usr/bin/systemctl", "--user", "reset-failed", SERVICE], env)
                 run(["/usr/bin/systemctl", "--user", "start", SERVICE], env)
-                wait_healthy(env, config["port"], previous)
+                wait_healthy(env, config["port"], previous["image"])
                 raise RuntimeError("Deployment failed; the previous image was restored") from None
             current.unlink(missing_ok=True)
             raise RuntimeError("First deployment failed; the service is stopped") from None
@@ -193,16 +232,20 @@ def main():
     state = Path(user.pw_dir) / ".local/share/glpm-logcenter"
     config = json.loads(CONFIG.read_text())
     if sys.argv[1:] == ["serve"]:
-        target = state_read(state / "current.json")
-        if not target:
+        release = state_read(state / "current.json")
+        if not release:
             raise RuntimeError("No version deployed")
-        command = container_command(target, config["port"], state / "data")
+        command = container_command(release["image"], config["port"], state / "data")
+        if "credentials" in release:
+            env["LOGCENTER_CREDENTIALS"] = release["credentials"]
+            command.insert(-1, "--env=LOGCENTER_CREDENTIALS")
         os.execve(command[0], command, env)
     if sys.argv[1:] != ["ssh"]:
         raise ValueError("Unsupported entry point")
     target = ssh_command(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     if target is None:
-        print(json.dumps({"image": state_read(state / "current.json"), "healthy": health(config["port"])}))
+        release = state_read(state / "current.json")
+        print(json.dumps({"image": release["image"] if release else None, "healthy": health(config["port"])}))
     else:
         def expired(*_):
             raise TimeoutError("Registry input timed out")

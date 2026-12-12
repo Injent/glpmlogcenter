@@ -15,6 +15,11 @@ TARGET = server.IMAGE + "@sha256:" + "a" * 64
 PREVIOUS = server.IMAGE + "@sha256:" + "b" * 64
 
 
+KEYS = {"APP_SIGNING_KEY": "s" * 40, "OPERATOR_KEYS": {"operator": "o" * 40},
+        "CI_KEYS": {"mobile": "c" * 40}}
+AUTH = {"username": "ci", "token": "x" * 40, "credentials": json.dumps(KEYS, indent=2)}
+
+
 class InstallerExecutionTests(unittest.TestCase):
     def test_target_user_does_not_inherit_the_administrators_working_directory(self):
         user = SimpleNamespace(pw_name="glpm_workspace", pw_dir="/home/glpm_workspace")
@@ -52,7 +57,10 @@ class CommandBoundaryTests(unittest.TestCase):
     def test_health_patch_preserves_all_other_installed_code(self):
         current = Path(server.__file__).read_bytes()
         before = current.replace(update_healthcheck.NEW.encode(), update_healthcheck.OLD.encode())
-        self.assertEqual(current, update_healthcheck.patched(before))
+        # The updater accepts only the original, pinned pre-migration helper.
+        import hashlib
+        with patch.object(update_healthcheck, "OLD_SHA256", hashlib.sha256(before).hexdigest()):
+            self.assertEqual(current, update_healthcheck.patched(before))
         with self.assertRaises(RuntimeError):
             update_healthcheck.patched(before + b"\n# unexpected modification\n")
 
@@ -66,13 +74,21 @@ class CommandBoundaryTests(unittest.TestCase):
                 server.ssh_command(value)
 
     def test_bounded_credentials_and_no_script_input(self):
-        value = {"username": "user-1", "token": "x" * 40}
+        value = AUTH
         self.assertEqual(value, server.credentials(io.StringIO(json.dumps(value))))
-        for bad in ("x" * 16385, '"string"', '{"username":"a","token":"short"}',
+        for bad in ("x" * 110001, '"string"', '{"username":"a","token":"short"}',
                     '{"username":"a; id","token":"' + "x" * 40 + '"}',
                     json.dumps(dict(value, command="bash"))):
             with self.subTest(bad=bad[:40]), self.assertRaises((ValueError, TypeError)):
                 server.credentials(io.StringIO(bad))
+
+    def test_invalid_key_bundle_is_rejected(self):
+        for bad in [None, "{}", "invalid", json.dumps(dict(KEYS, DATABASE_URL="override")),
+                    json.dumps(dict(KEYS, OPERATOR_KEYS={})), json.dumps(dict(KEYS, CI_KEYS={"ci": "s" * 40})),
+                    json.dumps(dict(KEYS, APP_SIGNING_KEY="short")), json.dumps(dict(KEYS, CI_KEYS="wrong")),
+                    json.dumps(KEYS)[:-1] + ', "CI_KEYS": {}}']:
+            with self.assertRaises(ValueError):
+                server.credentials(io.StringIO(json.dumps(dict(AUTH, credentials=bad))))
 
     def test_runtime_cannot_bind_publicly_mount_host_home_or_get_root(self):
         command = server.container_command(TARGET, 8080, "/home/glpm_workspace/.local/share/glpm-logcenter/data")
@@ -92,7 +108,7 @@ class CommandBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "current.json"
             server.state_write(path, TARGET)
-            self.assertEqual(TARGET, server.state_read(path))
+            self.assertEqual({"image": TARGET}, server.state_read(path))
             self.assertEqual(0o600, path.stat().st_mode & 0o777)
             path.write_text('{"image":"ubuntu:latest"}')
             with self.assertRaises(ValueError):
@@ -115,7 +131,7 @@ class DeploymentRecoveryTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         state = Path(temporary.name)
         if previous:
-            server.state_write(state / "current.json", previous)
+            server.state_write(state / "current.json", previous, json.dumps(dict(KEYS, APP_SIGNING_KEY="p" * 40)))
         calls = []
 
         def fake_run(args, env, **kwargs):
@@ -130,7 +146,7 @@ class DeploymentRecoveryTests(unittest.TestCase):
              patch.object(server, "wait_healthy", side_effect=failures), \
              patch("builtins.print"):
             try:
-                server.deploy(TARGET, {"username": "ci", "token": "x" * 40}, {"port": 8080}, state,
+                server.deploy(TARGET, AUTH, {"port": 8080}, state,
                               {"XDG_RUNTIME_DIR": str(state)})
             except RuntimeError as error:
                 result = str(error)
@@ -138,7 +154,12 @@ class DeploymentRecoveryTests(unittest.TestCase):
                 result = "success"
             backup.assert_called_once()
         self.assertFalse(list(state.glob("glpm-registry-*")), "Registry token must be deleted")
-        return result, server.state_read(state / "current.json"), calls
+        release = server.state_read(state / "current.json")
+        if release:
+            self.assertEqual({"image", "credentials"}, set(release))
+            expected = KEYS if result == "success" else dict(KEYS, APP_SIGNING_KEY="p" * 40)
+            self.assertEqual(expected, json.loads(release["credentials"]))
+        return result, release["image"] if release else None, calls
 
     def test_success_commits_exact_digest(self):
         result, current, calls = self.attempt(PREVIOUS, [None])
@@ -164,11 +185,11 @@ class DeploymentRecoveryTests(unittest.TestCase):
             with patch.object(server, "run", side_effect=RuntimeError("pull failed")) as call, \
                  patch.object(server, "backup_database") as backup:
                 with self.assertRaises(RuntimeError):
-                    server.deploy(TARGET, {"username": "ci", "token": "x" * 40}, {}, state,
+                    server.deploy(TARGET, AUTH, {}, state,
                                   {"XDG_RUNTIME_DIR": str(state)})
                 self.assertEqual(1, call.call_count)
                 backup.assert_not_called()
-            self.assertEqual(PREVIOUS, server.state_read(state / "current.json"))
+            self.assertEqual({"image": PREVIOUS}, server.state_read(state / "current.json"))
 
 
 @unittest.skipUnless(Path("/usr/sbin/sshd").exists() and Path("/run/sshd").exists(), "sshd parser not installed")

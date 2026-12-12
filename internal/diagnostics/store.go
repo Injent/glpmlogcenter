@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
@@ -65,7 +66,8 @@ func OpenStore(ctx context.Context, databaseURL, sqlitePath string) (*Store, err
 				return err
 			}
 		}
-		return nil
+		_, err := q.exec(ctx, `UPDATE tracked_users SET expires_at = 0 WHERE stopped_at IS NULL AND expires_at > ?`, time.Now().UnixNano())
+		return err
 	})
 	if err != nil {
 		db.Close()

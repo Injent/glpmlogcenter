@@ -30,7 +30,7 @@ func ensureBuild(ctx context.Context, q querySet, build buildMeta, now time.Time
 	return nil
 }
 
-func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, _ principal) error {
+func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, p principal) error {
 	code, err := strconv.ParseInt(r.Header.Get("X-Version-Code"), 10, 64)
 	build := buildMeta{
 		ApplicationID: r.Header.Get("X-Application-Id"),
@@ -55,14 +55,25 @@ func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, _ principal)
 		return fail(422, "mapping_digest_mismatch", "mapping body must be nonempty and match its SHA-256 digest")
 	}
 	ctx := r.Context()
-	err = s.store.write(ctx, "build:"+build.ApplicationID+":"+build.BuildID, func(q querySet) error {
+	projectID := r.PathValue("projectId")
+	stored := build.forProject(projectID)
+	lock := "build:" + build.ApplicationID + ":" + build.BuildID
+	if projectID != "" {
+		lock = projectLock(projectID)
+	}
+	err = s.store.write(ctx, lock, func(q querySet) error {
+		if projectID != "" {
+			if err := checkProjectKey(ctx, q, p, projectMappingKey); err != nil {
+				return err
+			}
+		}
 		now := s.now()
-		if err := ensureBuild(ctx, q, build, now); err != nil {
+		if err := ensureBuild(ctx, q, stored, now); err != nil {
 			return err
 		}
 		var current sql.NullString
 		err := q.row(ctx, "SELECT mapping_sha FROM builds WHERE application_id = ? AND build_id = ?",
-			build.ApplicationID, build.BuildID).Scan(&current)
+			stored.ApplicationID, stored.BuildID).Scan(&current)
 		if err != nil {
 			return err
 		}
@@ -73,8 +84,11 @@ func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, _ principal)
 			return nil
 		}
 		if _, err := q.exec(ctx, `UPDATE builds SET mapping_sha = ?, mapping = ?, mapping_at = ?
-			WHERE application_id = ? AND build_id = ?`, hash, data, now.UnixNano(), build.ApplicationID, build.BuildID); err != nil {
+			WHERE application_id = ? AND build_id = ?`, hash, data, now.UnixNano(), stored.ApplicationID, stored.BuildID); err != nil {
 			return err
+		}
+		if projectID != "" {
+			return nil
 		}
 		_, err = q.exec(ctx, `UPDATE records SET retrace_status = ? WHERE application_id = ?
 			AND build_id = ? AND retrace_status = ?`, pending, build.ApplicationID, build.BuildID, mappingMiss)
@@ -100,7 +114,21 @@ type buildView struct {
 
 func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request, _ principal) error {
 	query := r.URL.Query()
+	ctx, q := r.Context(), s.store.read()
+	projectID := query.Get("projectId")
+	var prefix string
+	stackTable := "records"
 	var f filters
+	if projectID == "" {
+		f.add("b.application_id NOT LIKE '%/%'")
+	} else {
+		if err := ensureProject(ctx, q, projectID); err != nil {
+			return err
+		}
+		prefix = projectBuildPrefix(projectID)
+		stackTable = "(SELECT application_id, build_id, retrace_status FROM project_log_stacks UNION ALL SELECT application_id, build_id, retrace_status FROM records)"
+		f.add("b.application_id LIKE ?", prefix+"%")
+	}
 	if buildID := query.Get("buildId"); buildID != "" {
 		if !identifier.MatchString(buildID) {
 			return fail(400, "invalid_filter", "invalid buildId")
@@ -115,19 +143,20 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request, _ principal)
 		f.add("b.version_code = ?", value)
 	}
 	if value := query.Get("applicationId"); value != "" {
-		f.add("b.application_id = ?", value)
+		f.add("b.application_id = ?", prefix+value)
 	}
-	return scanPage(r.Context(), w, r, s.store.read(), `SELECT b.application_id, b.build_id, b.variant, b.version_code,
+	return scanPage(ctx, w, r, q, `SELECT b.application_id, b.build_id, b.variant, b.version_code,
 		b.version_name, b.mapping_sha, b.mapping_at,
-		(SELECT COUNT(*) FROM records r WHERE r.application_id = b.application_id AND r.build_id = b.build_id
+		(SELECT COUNT(*) FROM `+stackTable+` r WHERE r.application_id = b.application_id AND r.build_id = b.build_id
 			AND r.retrace_status IN ('pending', 'mapping_missing')),
-		(SELECT COUNT(*) FROM records r WHERE r.application_id = b.application_id AND r.build_id = b.build_id
+		(SELECT COUNT(*) FROM `+stackTable+` r WHERE r.application_id = b.application_id AND r.build_id = b.build_id
 			AND r.retrace_status = 'failed') FROM builds b`+f.where()+" ORDER BY b.created_at DESC, b.application_id, b.build_id",
 		f.args, func(row scanner) (buildView, error) {
 			var b buildView
 			var at sql.NullInt64
 			err := row.Scan(&b.ApplicationID, &b.BuildID, &b.Variant, &b.VersionCode, &b.VersionName, &b.MappingSHA,
 				&at, &b.WaitingStacks, &b.FailedStacks)
+			b.ApplicationID = strings.TrimPrefix(b.ApplicationID, prefix)
 			b.MappingAt = nullableInstant(at)
 			b.MappingStatus = "missing"
 			if b.MappingSHA != nil {

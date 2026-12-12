@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,9 @@ func scanInstallation(row scanner) (installation, error) {
 		&applied, &from, &to, &reported, &appliedPolicy)
 	if err != nil {
 		return i, err
+	}
+	if projectID, applicationID, scoped := strings.Cut(i.Build.ApplicationID, "/"); scoped {
+		i.ProjectID, i.Build.ApplicationID = projectID, applicationID
 	}
 	i.Device = json.RawMessage(device)
 	i.LastContact = instant(contact)
@@ -55,7 +59,7 @@ func appInstallation(ctx context.Context, q querySet, id string, p principal) (i
 	if err != nil {
 		return i, err
 	}
-	if i.UserID != p.Subject || i.DeviceID != p.DeviceID {
+	if i.UserID != p.Subject || i.DeviceID != p.DeviceID || i.ProjectID != p.ProjectID {
 		return i, fail(404, "not_found", "installation was not found")
 	}
 	return i, nil
@@ -73,6 +77,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, p principal) e
 		return fail(422, "invalid_installation", "valid build and device metadata are required")
 	}
 	ctx := r.Context()
+	input.Build = input.Build.forProject(p.ProjectID)
 	var installationID string
 	var created bool
 	initial := policy{Mode: localOnly, Revision: 1, Level: "INFO", BufferBytes: 8 * 1024 * 1024, RetentionSeconds: 7 * 86400}
@@ -98,6 +103,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, p principal) e
 	if err != nil {
 		return err
 	}
+	s.notifyTrackingList(ctx, p.Subject)
+	s.events.publishDevice(p.Subject, installationID)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -106,6 +113,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, p principal) e
 }
 
 type controlResponse struct {
+	*uploadSettings
 	policy
 	Commands         []command `json:"commands"`
 	PollAfterSeconds int       `json:"pollAfterSeconds"`
@@ -123,6 +131,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, p principal) er
 		}
 	}
 	buffer, reportBuffer, err := reportedBuffer(r)
+	if err != nil {
+		return err
+	}
+	memory, err := reportedDeviceMemory(r)
 	if err != nil {
 		return err
 	}
@@ -146,6 +158,29 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, p principal) er
 		if _, err := q.exec(ctx, "UPDATE installations SET last_contact = ? WHERE id = ?", stamp, installationID); err != nil {
 			return err
 		}
+		if len(memory) > 0 {
+			var snapshot map[string]json.RawMessage
+			if err := json.Unmarshal(i.Device, &snapshot); err != nil {
+				return err
+			}
+			if snapshot == nil {
+				snapshot = make(map[string]json.RawMessage)
+			}
+			// A report from an older SDK can replace the totals and free space
+			// without measuring usage. Clear the previous usage in that case.
+			if memory["usedAppRamBytes"] == nil && (memory["appHeapLimitBytes"] != nil || memory["availableAppRamBytes"] != nil) {
+				snapshot["usedAppRamBytes"] = nil
+			}
+			if memory["usedDataBytes"] == nil && (memory["totalDataBytes"] != nil || memory["availableDataBytes"] != nil) {
+				snapshot["usedDataBytes"] = nil
+			}
+			for field, value := range memory {
+				snapshot[field] = value
+			}
+			if _, err := q.exec(ctx, "UPDATE installations SET device = ? WHERE id = ?", encode(snapshot), installationID); err != nil {
+				return err
+			}
+		}
 		if applied > i.AppliedRevision {
 			if _, err := q.exec(ctx, "UPDATE installations SET applied_revision = ?, applied_at = ? WHERE id = ?", applied, stamp, installationID); err != nil {
 				return err
@@ -160,6 +195,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, p principal) er
 				from, to, stamp, installationID); err != nil {
 				return err
 			}
+		}
+		if p.ProjectID != "" {
+			response, err = devicePolicy(ctx, q, i, now)
+			return err
 		}
 		if response.Mode != active {
 			return nil
@@ -186,7 +225,26 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, p principal) er
 	if err != nil {
 		return err
 	}
+	s.notifyTrackingList(ctx, p.Subject)
+	s.events.publishDevice(p.Subject, installationID)
 	return writeJSON(w, 200, response)
+}
+
+func reportedDeviceMemory(r *http.Request) (map[string]json.RawMessage, error) {
+	query := r.URL.Query()
+	memory := make(map[string]json.RawMessage)
+	for _, field := range []string{"usedAppRamBytes", "appHeapLimitBytes", "availableAppRamBytes", "totalRamBytes",
+		"usedDataBytes", "totalDataBytes", "availableDataBytes"} {
+		if !query.Has(field) {
+			continue
+		}
+		value, err := strconv.ParseInt(query.Get(field), 10, 64)
+		if err != nil || value < 0 {
+			return nil, fail(400, "invalid_device_memory", "memory measurements must be non-negative byte counts")
+		}
+		memory[field] = json.RawMessage(strconv.FormatInt(value, 10))
+	}
+	return memory, nil
 }
 
 func reportedBuffer(r *http.Request) (*interval, bool, error) {
@@ -299,6 +357,7 @@ func (s *Server) setPolicy(w http.ResponseWriter, r *http.Request, p principal) 
 	if err != nil {
 		return err
 	}
+	s.events.publishDevice(userID, installationID)
 	return writeJSON(w, 200, updated)
 }
 
@@ -318,7 +377,7 @@ func applyPolicy(ctx context.Context, q querySet, installationID, actor string, 
 		_, err = q.exec(ctx, `UPDATE commands SET status = ?, updated_at = ?
 			WHERE installation_id = ? AND status IN (?, ?) AND expires_at > ?`,
 			cancelled, stamp, installationID, waiting, uploading, stamp)
-	} else {
+	} else if expiresAt != nil {
 		_, err = q.exec(ctx, `UPDATE commands SET expires_at = ?, updated_at = ?
 			WHERE installation_id = ? AND status IN (?, ?) AND expires_at > ?`,
 			expiresAt, stamp, installationID, waiting, uploading, expiresAt)

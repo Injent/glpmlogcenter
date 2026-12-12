@@ -13,9 +13,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Config struct {
@@ -30,11 +32,14 @@ type Server struct {
 	config Config
 	now    func() time.Time
 	mux    *http.ServeMux
+	events logEvents
 }
 
 type principal struct {
-	Subject  string
-	DeviceID string
+	Subject        string
+	DeviceID       string
+	ProjectKeyHash string
+	ProjectID      string
 }
 
 type handler func(http.ResponseWriter, *http.Request, principal) error
@@ -66,8 +71,12 @@ func NewServer(store *Store, config Config) (*Server, error) {
 		}
 	}
 
-	s := &Server{store, config, func() time.Time { return time.Now().UTC() }, http.NewServeMux()}
+	s := &Server{
+		store: store, config: config, now: func() time.Time { return time.Now().UTC() },
+		mux: http.NewServeMux(), events: logEvents{done: make(chan struct{})},
+	}
 	s.route("POST /v1/installations", "app", s.register)
+	s.route("POST /v1/installations/{id}/uploads", "app", s.uploadLogs)
 	s.route("GET /v1/installations/{id}/control", "app", s.control)
 	s.route("POST /v1/installations/{id}/commands/{commandId}/batches", "app", s.acceptBatch)
 	s.route("GET /v1/installations/{id}/batches/{batchId}/receipt", "app", s.getReceipt)
@@ -75,9 +84,22 @@ func NewServer(store *Store, config Config) (*Server, error) {
 	s.route("GET /v1/admin/me", "operator", func(w http.ResponseWriter, _ *http.Request, p principal) error {
 		return writeJSON(w, 200, map[string]string{"operator": p.Subject})
 	})
+	s.route("POST /v1/admin/session", "operator-login", s.startOperatorSession)
+	s.route("DELETE /v1/admin/session", "operator", s.endOperatorSession)
+	s.route("GET /v1/admin/projects", "operator", s.listProjects)
+	s.route("POST /v1/admin/projects", "operator", s.createProject)
+	s.route("GET /v1/admin/projects/{projectId}/keys", "operator", s.getProjectKeys)
+	s.route("POST /v1/admin/projects/{projectId}/keys/{kind}", "operator", s.rotateProjectKey)
+	s.route("POST /v1/admin/projects/{projectId}/key", "operator", s.rotateProjectKey)
+	s.route("DELETE /v1/admin/projects/{projectId}", "operator", s.deleteProject)
+	s.route("GET /v1/admin/projects/{projectId}/logs", "operator", s.listProjectLogs)
+	s.route("GET /v1/admin/log-stream", "operator", s.streamLogs)
+	s.route("POST /v1/projects/{projectId}/logs", "project", s.ingestProjectLogs)
+	s.route("PUT /v1/projects/{projectId}/builds/{buildId}/mapping", "project-mapping", s.putMapping)
 	s.route("GET /v1/admin/installations", "operator", s.findInstallations)
 	s.route("GET /v1/admin/tracking", "operator", s.listTracking)
 	s.route("POST /v1/admin/tracking", "operator", s.startTracking)
+	s.route("PUT /v1/admin/tracking/{trackingId}/policy", "operator", s.editTracking)
 	s.route("GET /v1/admin/tracking/{trackingId}", "operator", s.getTracking)
 	s.route("POST /v1/admin/tracking/{trackingId}/stop", "operator", s.stopTracking)
 	s.route("GET /v1/admin/tracking/{trackingId}/installations", "operator", s.trackedInstallations)
@@ -112,7 +134,7 @@ func (s *Server) route(pattern, role string, handle handler) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		p, err := s.authenticate(r, role)
+		p, err := s.authenticate(w, r, role)
 		if err == nil {
 			err = handle(w, r, p)
 		}
@@ -131,13 +153,35 @@ func (s *Server) route(pattern, role string, handle handler) {
 	})
 }
 
-func (s *Server) authenticate(r *http.Request, role string) (principal, error) {
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, role string) (principal, error) {
+	if role == "operator" && r.Header.Get("Authorization") == "" {
+		return s.authenticateOperatorSession(w, r)
+	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" || len(token) > 8192 {
 		return principal{}, fail(401, "unauthorized", "valid bearer credentials are required")
 	}
 	switch role {
+	case "project", "project-mapping":
+		p := principal{Subject: r.PathValue("projectId"), ProjectKeyHash: fingerprint([]byte(token))}
+		kind := projectLogKey
+		if role == "project-mapping" {
+			kind = projectMappingKey
+		}
+		return p, checkProjectKey(r.Context(), s.store.read(), p, kind)
 	case "app":
+		if projectID := r.Header.Get("X-Project-Id"); projectID != "" {
+			p := principal{Subject: projectID, ProjectKeyHash: fingerprint([]byte(token))}
+			if err := checkProjectKey(r.Context(), s.store.read(), p, projectLogKey); err != nil {
+				return principal{}, err
+			}
+			user, err := url.PathUnescape(r.Header.Get("X-User-Id-Encoded"))
+			device := r.Header.Get("X-Device-Id")
+			if err != nil || !utf8.ValidString(user) || !containsText(user, 256) || !identifier.MatchString(device) {
+				return principal{}, fail(400, "invalid_binding", "valid user and device identifiers are required")
+			}
+			return principal{Subject: user, DeviceID: device, ProjectID: projectID}, nil
+		}
 		if p, ok := s.appPrincipal(token); ok {
 			values := r.Header.Values("X-User-Id")
 			if len(values) != 1 || values[0] != p.Subject {
@@ -145,7 +189,7 @@ func (s *Server) authenticate(r *http.Request, role string) (principal, error) {
 			}
 			return p, nil
 		}
-	case "operator", "ci":
+	case "operator", "operator-login", "ci":
 		keys := s.config.OperatorKeys
 		if role == "ci" {
 			keys = s.config.CIKeys
@@ -198,7 +242,7 @@ func (s *Server) appPrincipal(token string) (principal, bool) {
 		claims.ExpiresAt <= now || claims.NotBefore > now {
 		return principal{}, false
 	}
-	return principal{claims.Subject, claims.DeviceID}, true
+	return principal{Subject: claims.Subject, DeviceID: claims.DeviceID}, true
 }
 
 func appAudience(raw json.RawMessage) bool {

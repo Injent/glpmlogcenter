@@ -82,7 +82,15 @@ func (p policy) effective(now time.Time) string {
 	return p.Mode
 }
 
+func (b buildMeta) forProject(projectID string) buildMeta {
+	if projectID != "" {
+		b.ApplicationID = projectBuildPrefix(projectID) + b.ApplicationID
+	}
+	return b
+}
+
 type installation struct {
+	ProjectID        string          `json:"projectId,omitempty"`
 	ID               string          `json:"installationId"`
 	UserID           string          `json:"userId"`
 	DeviceID         string          `json:"-"`
@@ -147,6 +155,7 @@ type eventData struct {
 }
 
 type exceptionData struct {
+	Fields     json.RawMessage `json:"fields,omitempty"`
 	Type       string          `json:"type"`
 	Message    string          `json:"message"`
 	Thread     string          `json:"thread"`
@@ -290,7 +299,7 @@ func validateRecord(r *record, installationID, applicationID string, upper int64
 		}
 	case "event":
 		if r.Event != nil && r.Log == nil && r.Exception == nil &&
-			identifier.MatchString(r.Event.Name) && r.Event.SchemaVersion > 0 &&
+			containsText(r.Event.Name, 256) && r.Event.SchemaVersion > 0 &&
 			(r.Event.OperationID == "" || identifier.MatchString(r.Event.OperationID)) && normalizeObject(&r.Event.Fields, false) {
 			return nil
 		}
@@ -308,7 +317,7 @@ func validIndexText(value string, maxLen int) bool {
 
 func normalizeException(e *exceptionData, depth int) bool {
 	if depth > 12 || !containsText(e.Type, 512) || !validIndexText(e.Message, 256*1024) ||
-		!normalizeObject(&e.Device, true) || !slices.Contains([]string{"", "jvm", "plain", "native"}, e.StackKind) {
+		!normalizeObject(&e.Fields, true) || !normalizeObject(&e.Device, true) || !slices.Contains([]string{"", "jvm", "plain", "native"}, e.StackKind) {
 		return false
 	}
 	if depth == 0 && (!containsText(e.Stack, 512*1024) || !containsText(e.Thread, 512)) {

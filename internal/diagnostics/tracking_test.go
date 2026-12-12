@@ -30,12 +30,19 @@ func testTracking(t *testing.T, dsn string) {
 	thirdKey := deviceToken(key, "future-user", "offline", now)
 	otherKey := appToken(key, "other-user", now)
 
+	httpServer := httptest.NewServer(server)
+	t.Cleanup(httpServer.Close)
+	const streamPath = "/v1/admin/log-stream"
+	call(t, server, "GET", streamPath+"?tracking=all", "", nil, 401)
+	call(t, server, "GET", streamPath+"?tracking=all&installationId=invalid", operatorKey, nil, 400)
+	trackingList := openTestStream(t, httpServer.URL+streamPath+"?tracking=all", "tracking")
 	path := "/v1/admin/tracking"
 	payload := map[string]string{"userId": "future-user"}
 	var tracked trackingView
 	readResponse(t, call(t, server, "POST", path, operatorKey, payload, 201), &tracked)
+	assertStreamUpdate(t, trackingList, "tracking")
 	if tracked.InstallationCount != 0 || tracked.LastContact != nil || tracked.Status != "tracking" ||
-		!tracked.ExpiresAt.Equal(now.Add(24*time.Hour)) {
+		tracked.ExpiresAt != nil {
 		t.Fatalf("unexpected empty card: %+v", tracked)
 	}
 	group := path + "/" + tracked.ID
@@ -45,6 +52,7 @@ func testTracking(t *testing.T, dsn string) {
 		t.Fatal("card already shows devices")
 	}
 	call(t, server, "POST", path, operatorKey, payload, 200)
+	assertStreamUpdate(t, trackingList, "tracking")
 
 	build := buildMeta{"ru.rcfh.aas", "release-track", "standaloneRelease", 142, "1.42"}
 	request := map[string]any{"build": build, "device": map[string]any{"model": "Test"}}
@@ -62,7 +70,12 @@ func testTracking(t *testing.T, dsn string) {
 		readResponse(t, call(t, server, "POST", "/v1/installations", token, request, 201), &result)
 		return result["installationId"]
 	}
-	phone, tablet, offline := reg(appKey), reg(secondKey), reg(thirdKey)
+	phone := reg(appKey)
+	assertStreamUpdate(t, trackingList, "tracking")
+	tablet := reg(secondKey)
+	assertStreamUpdate(t, trackingList, "tracking")
+	offline := reg(thirdKey)
+	assertStreamUpdate(t, trackingList, "tracking")
 	other := reg(otherKey)
 	control := func(id, key string) controlResponse {
 		t.Helper()
@@ -79,8 +92,10 @@ func testTracking(t *testing.T, dsn string) {
 		t.Fatalf("explicit policy override ignored: %+v", overridden)
 	}
 
+	assertStreamUpdate(t, trackingList, "tracking")
 	current := control(phone, appKey)
-	if current.Mode != active || len(current.Commands) != 1 || current.Commands[0].Source != "tracking" ||
+	assertStreamUpdate(t, trackingList, "tracking")
+	if current.Mode != active || current.ExpiresAt != nil || len(current.Commands) != 1 || current.Commands[0].Source != "tracking" ||
 		!current.Commands[0].Range.From.Equal(now.Add(-24*time.Hour)) {
 		t.Fatalf("automatic command missing: %+v", current)
 	}
@@ -90,15 +105,23 @@ func testTracking(t *testing.T, dsn string) {
 		Session: sessionInfo{ID: "s1", Kind: "foreground", StartedAt: stamp},
 		Type:    "log", Log: &logData{Level: "INFO", Tag: "App", Message: "Retrospective log"}}
 	phonePath := "/v1/installations/" + phone
+	trackingStream := openTestStream(t, httpServer.URL+streamPath+"?trackingId="+tracked.ID, "logs")
+	installationStream := openTestStream(t, httpServer.URL+streamPath+"?installationId="+phone, "logs")
 	call(t, server, "POST", phonePath+"/commands/"+c.ID+"/batches", appKey, batch{"tracking-batch", 1, []record{r}}, 200)
+	assertStreamUpdate(t, trackingStream, "logs")
+	assertStreamUpdate(t, installationStream, "logs")
+	assertStreamUpdate(t, trackingList, "tracking")
 	call(t, server, "POST", phonePath+"/commands/"+c.ID+"/result", appKey, commandResult{Status: "complete", Range: &c.Range, Count: 1}, 200)
+	assertStreamUpdate(t, trackingList, "tracking")
 	if next := control(phone, appKey); len(next.Commands) > 0 {
 		t.Fatalf("rapid control issued another command: %+v", next)
 	}
+	assertStreamUpdate(t, trackingList, "tracking")
 	now = now.Add(6 * time.Minute)
 	next := control(phone, appKey)
-	if len(next.Commands) != 1 || next.Commands[0].ID == c.ID || !next.Commands[0].Range.To.Equal(now) {
-		t.Fatalf("next automatic command missing: %+v", next)
+	assertStreamUpdate(t, trackingList, "tracking")
+	if len(next.Commands) != 0 || next.Revision != current.Revision {
+		t.Fatalf("unexpected repeated command: %+v", next)
 	}
 	readResponse(t, call(t, server, "GET", group, operatorKey, nil, 200), &tracked)
 	if tracked.InstallationCount != 3 || tracked.RecordCount != 1 || tracked.LastContact == nil {
@@ -109,8 +132,22 @@ func testTracking(t *testing.T, dsn string) {
 	if len(records.Items) != 1 || records.Items[0].InstallationID != phone || records.Items[0].ID != r.ID {
 		t.Fatalf("missing aggregated logs: %+v", records)
 	}
+	now = now.Add(25 * time.Hour)
+	appKey = deviceToken(key, "future-user", "phone", now)
+	secondKey = deviceToken(key, "future-user", "tablet", now)
+	thirdKey = deviceToken(key, "future-user", "offline", now)
+	later := control(phone, appKey)
+	assertStreamUpdate(t, trackingList, "tracking")
+	if later.Mode != active || later.ExpiresAt != nil || len(later.Commands) != 0 || later.Revision != current.Revision {
+		t.Fatalf("tracking stopped after the first day: %+v", later)
+	}
+	readResponse(t, call(t, server, "GET", group, operatorKey, nil, 200), &tracked)
+	if tracked.Status != "tracking" || tracked.ExpiresAt != nil {
+		t.Fatalf("tracking card expired: %+v", tracked)
+	}
 	call(t, server, "POST", group+"/stop", operatorKey, nil, 200)
-	assertCode(t, call(t, server, "POST", phonePath+"/commands/"+next.Commands[0].ID+"/batches", appKey,
+	assertStreamUpdate(t, trackingList, "tracking")
+	assertCode(t, call(t, server, "POST", phonePath+"/commands/"+c.ID+"/batches", appKey,
 		batch{"after-stop", 1, []record{r}}, 403), "collection_disabled")
 	call(t, server, "GET", phonePath+"/batches/tracking-batch/receipt", appKey, nil, 200)
 	if checkedAfterStop := control(offline, thirdKey); checkedAfterStop.Mode != localOnly || len(checkedAfterStop.Commands) != 0 {

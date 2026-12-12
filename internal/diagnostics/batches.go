@@ -50,6 +50,7 @@ func (s *Server) acceptBatch(w http.ResponseWriter, r *http.Request, p principal
 		return err
 	}
 	var result receipt
+	var accepted bool
 	err = s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
 		i, err := appInstallation(ctx, q, installationID, p)
 		if err != nil {
@@ -93,28 +94,10 @@ func (s *Server) acceptBatch(w http.ResponseWriter, r *http.Request, p principal
 		if upper.Valid && upper.Int64 != input.UpperSequence {
 			return fail(409, "snapshot_conflict", "upperSequence differs from the original command snapshot")
 		}
-		for _, build := range builds {
-			if err := ensureBuild(ctx, q, build, now); err != nil {
-				return err
-			}
-		}
-
-		result = receipt{BatchID: input.ID, CommandID: commandID, AcceptedAt: now, AcceptedRecordIDs: make([]string, 0, len(input.Records))}
-		for _, record := range input.Records {
-			if err := saveRecord(ctx, q, record, now); err != nil {
-				return err
-			}
-			if _, err := q.exec(ctx, `INSERT INTO command_records (command_id, installation_id, record_id)
-				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, commandID, installationID, record.ID); err != nil {
-				return err
-			}
-			result.AcceptedRecordIDs = append(result.AcceptedRecordIDs, record.ID)
-		}
-		if err := canUpload(i, c, s.now()); err != nil {
+		if err := persistBatch(ctx, q, i, input, builds, commandID, hash, now, &result); err != nil {
 			return err
 		}
-		if _, err := q.exec(ctx, `INSERT INTO receipts (installation_id, batch_id, command_id, fingerprint, accepted_at, record_ids)
-			VALUES (?, ?, ?, ?, ?, ?)`, installationID, input.ID, commandID, hash, now.UnixNano(), encode(result.AcceptedRecordIDs)); err != nil {
+		if err := canUpload(i, c, s.now()); err != nil {
 			return err
 		}
 		if _, err := q.exec(ctx, "UPDATE commands SET status = ?, updated_at = ?, upper_sequence = ? WHERE id = ?",
@@ -122,10 +105,16 @@ func (s *Server) acceptBatch(w http.ResponseWriter, r *http.Request, p principal
 			return err
 		}
 		_, err = q.exec(ctx, "UPDATE installations SET last_contact = ? WHERE id = ?", now.UnixNano(), installationID)
+		accepted = err == nil
 		return err
 	})
 	if err != nil {
 		return err
+	}
+	if accepted {
+		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", p.Subject})
+		s.events.publishDevice(p.Subject, installationID)
+		s.notifyTrackingList(ctx, p.Subject)
 	}
 	return writeJSON(w, 200, result)
 }
@@ -170,8 +159,9 @@ func validateBatch(input *batch, i installation, c command) ([]buildMeta, error)
 	return result, nil
 }
 
-func saveRecord(ctx context.Context, q querySet, r record, now time.Time) error {
+func saveRecord(ctx context.Context, q querySet, r record, projectID string, now time.Time) error {
 	content := encode(r)
+	r.Build = r.Build.forProject(projectID)
 	hash := fingerprint([]byte(content))
 	var existing string
 	err := q.row(ctx, "SELECT fingerprint FROM records WHERE installation_id = ? AND id = ?", r.InstallationID, r.ID).Scan(&existing)
@@ -233,4 +223,128 @@ func saveRecord(ctx context.Context, q querySet, r record, now time.Time) error 
 		return fail(409, "sequence_conflict", "sequence already identifies another record")
 	}
 	return nil
+}
+
+func persistBatch(ctx context.Context, q querySet, i installation, input batch, builds []buildMeta, commandID, hash string, now time.Time, result *receipt) error {
+	installationID := i.ID
+	for _, build := range builds {
+		if err := ensureBuild(ctx, q, build.forProject(i.ProjectID), now); err != nil {
+			return err
+		}
+	}
+
+	*result = receipt{BatchID: input.ID, CommandID: commandID, AcceptedAt: now, AcceptedRecordIDs: make([]string, 0, len(input.Records))}
+	for _, record := range input.Records {
+		if err := saveRecord(ctx, q, record, i.ProjectID, now); err != nil {
+			return err
+		}
+		if _, err := q.exec(ctx, `INSERT INTO command_records (command_id, installation_id, record_id)
+				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, commandID, installationID, record.ID); err != nil {
+			return err
+		}
+		result.AcceptedRecordIDs = append(result.AcceptedRecordIDs, record.ID)
+	}
+	if _, err := q.exec(ctx, `INSERT INTO receipts (installation_id, batch_id, command_id, fingerprint, accepted_at, record_ids)
+			VALUES (?, ?, ?, ?, ?, ?)`, installationID, input.ID, commandID, hash, now.UnixNano(), encode(result.AcceptedRecordIDs)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// An empty upload checks the current revision even if the date filter excludes the whole buffer.
+func (s *Server) uploadLogs(w http.ResponseWriter, r *http.Request, p principal) error {
+	var input struct {
+		Revision int64           `json:"revision"`
+		Device   json.RawMessage `json:"device"`
+		Batch    *batch          `json:"batch"`
+	}
+	if p.ProjectID == "" {
+		return fail(403, "project_required", "project credentials required")
+	}
+	if err := readJSON(w, r, 4*1024*1024, &input); err != nil {
+		return err
+	}
+	if !normalizeObject(&input.Device, false) {
+		return fail(422, "invalid_device", "device object required")
+	}
+	ctx, installationID := r.Context(), r.PathValue("id")
+	var conflict *controlResponse
+	var result receipt
+	var accepted bool
+	err := s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
+		i, err := appInstallation(ctx, q, installationID, p)
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		current, err := devicePolicy(ctx, q, i, now)
+		if err != nil {
+			return err
+		}
+		if current.Mode != active || current.Revision != input.Revision {
+			conflict = &current
+			return nil
+		}
+		if _, err = q.exec(ctx, `UPDATE installations SET last_contact=?,device=?,applied_revision=?,applied_at=? WHERE id=?`,
+			now.UnixNano(), encode(input.Device), input.Revision, now.UnixNano(), i.ID); err != nil {
+			return err
+		}
+		b := input.Batch
+		if b == nil {
+			return nil
+		}
+		scope := command{Range: interval{current.UploadFrom, time.Date(2262, 1, 1, 0, 0, 0, 0, time.UTC)}, Types: kinds}
+		builds, err := validateBatch(b, i, scope)
+		if err != nil {
+			return err
+		}
+		hash := fingerprint([]byte(encode(b)))
+		saved, previous, err := loadReceipt(ctx, q, i.ID, b.ID)
+		if err == nil {
+			if hash != previous {
+				return fail(409, "batch_conflict", "batchId already identifies different data")
+			}
+			result = saved
+			return nil
+		}
+		if !absent(err) {
+			return err
+		}
+		// Store a completed entry for the upload history. Nothing is placed in the command queue.
+		first, last := b.Records[0].DeviceAt, b.Records[0].DeviceAt
+		for _, entry := range b.Records {
+			if entry.DeviceAt.Before(first) {
+				first = entry.DeviceAt
+			}
+			if entry.DeviceAt.After(last) {
+				last = entry.DeviceAt
+			}
+		}
+		dates := interval{first, last.Add(time.Nanosecond)}
+		summary := commandResult{Status: "complete", Count: int64(len(b.Records)), Range: &dates}
+		historyID := id()
+		if _, err = q.exec(ctx, `INSERT INTO commands
+            (id,installation_id,from_at,to_at,expires_at,types,status,created_at,updated_at,source,upper_sequence,result)
+            VALUES(?,?,?,?,?,?,'complete',?,?,'tracking',?,?)`, historyID, i.ID, dates.From.UnixNano(), dates.To.UnixNano(),
+			now.UnixNano(), encode(kinds), now.UnixNano(), now.UnixNano(), b.UpperSequence, encode(summary)); err != nil {
+			return err
+		}
+		if err = persistBatch(ctx, q, i, *b, builds, historyID, hash, now, &result); err != nil {
+			return err
+		}
+		accepted = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return writeJSON(w, 409, map[string]any{"code": "policy_changed", "policy": conflict})
+	}
+	if accepted {
+		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", p.Subject})
+	}
+	s.events.publishDevice(p.Subject, installationID)
+	s.notifyTrackingList(ctx, p.Subject)
+	return writeJSON(w, 200, result)
 }

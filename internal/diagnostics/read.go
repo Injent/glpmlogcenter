@@ -84,6 +84,9 @@ func scanSession(row scanner) (session, error) {
 	var device sql.NullString
 	err := row.Scan(&s.ID, &s.Kind, &started, &device, &first, &last, &s.Build.ApplicationID,
 		&s.Build.BuildID, &s.Build.Variant, &s.Build.VersionCode, &s.Build.VersionName, &s.RecordCount)
+	if _, applicationID, scoped := strings.Cut(s.Build.ApplicationID, "/"); scoped {
+		s.Build.ApplicationID = applicationID
+	}
 	s.StartedAt, s.FirstAt, s.LastAt = instant(started), instant(first), instant(last)
 	if device.Valid {
 		s.Device = json.RawMessage(device.String)

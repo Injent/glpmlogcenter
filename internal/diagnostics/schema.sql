@@ -1,3 +1,43 @@
+CREATE TABLE IF NOT EXISTS operator_sessions (
+    token_hash TEXT PRIMARY KEY,
+    operator_name TEXT NOT NULL,
+    operator_key_hash TEXT NOT NULL,
+    expires_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS operator_sessions_by_expiration ON operator_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    ingest_key_hash TEXT NOT NULL,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_logs (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    id TEXT NOT NULL,
+    occurred_at BIGINT NOT NULL,
+    received_at BIGINT NOT NULL,
+    level TEXT NOT NULL,
+    message TEXT NOT NULL,
+    message_folded TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    PRIMARY KEY (project_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS project_access_keys (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    kind TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    PRIMARY KEY (project_id, kind)
+);
+
+CREATE INDEX IF NOT EXISTS project_logs_by_time ON project_logs (project_id, received_at DESC, id);
+
 CREATE TABLE IF NOT EXISTS builds (
     application_id TEXT NOT NULL,
     build_id TEXT NOT NULL,
@@ -10,6 +50,21 @@ CREATE TABLE IF NOT EXISTS builds (
     mapping_at BIGINT,
     PRIMARY KEY (application_id, build_id)
 );
+
+CREATE TABLE IF NOT EXISTS project_log_stacks (
+    project_id TEXT NOT NULL,
+    log_id TEXT NOT NULL,
+    application_id TEXT NOT NULL,
+    build_id TEXT NOT NULL,
+    original_stack TEXT NOT NULL,
+    restored_stack TEXT,
+    retrace_status TEXT NOT NULL,
+    PRIMARY KEY (project_id, log_id),
+    FOREIGN KEY (project_id, log_id) REFERENCES project_logs(project_id, id),
+    FOREIGN KEY (application_id, build_id) REFERENCES builds(application_id, build_id)
+);
+
+CREATE INDEX IF NOT EXISTS project_stacks_by_status ON project_log_stacks (retrace_status);
 
 CREATE TABLE IF NOT EXISTS installations (
     id TEXT PRIMARY KEY,
@@ -154,3 +209,9 @@ CREATE INDEX IF NOT EXISTS retrace_queue ON records (retrace_status, received_at
 CREATE INDEX IF NOT EXISTS sessions_by_installation ON sessions (installation_id, started_at DESC, id);
 CREATE INDEX IF NOT EXISTS audit_by_installation ON audit (installation_id, occurred_at DESC, id);
 CREATE INDEX IF NOT EXISTS tracking_by_start ON tracked_users (started_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS tracking_upload_settings (
+    tracking_id TEXT PRIMARY KEY REFERENCES tracked_users(id) ON DELETE CASCADE,
+    upload_from BIGINT NOT NULL,
+    interval_seconds BIGINT NOT NULL
+);

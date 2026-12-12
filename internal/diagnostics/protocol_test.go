@@ -336,7 +336,12 @@ func call(t *testing.T, server http.Handler, method, path, key string, payload a
 
 func uploadMapping(t *testing.T, server http.Handler, build buildMeta, mapping, key string, status int) {
 	t.Helper()
-	req := httptest.NewRequest("PUT", "/v1/builds/"+build.BuildID+"/mapping", strings.NewReader(mapping))
+	uploadMappingAt(t, server, "/v1/builds/"+build.BuildID+"/mapping", build, mapping, key, status)
+}
+
+func uploadMappingAt(t *testing.T, server http.Handler, path string, build buildMeta, mapping, key string, status int) {
+	t.Helper()
+	req := httptest.NewRequest("PUT", path, strings.NewReader(mapping))
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("X-Application-Id", build.ApplicationID)
 	req.Header.Set("X-Build-Variant", build.Variant)

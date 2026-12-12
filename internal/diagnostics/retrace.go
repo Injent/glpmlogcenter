@@ -25,6 +25,20 @@ func (r Retracer) configured() bool {
 	return r.Binary != "" || r.Jar != ""
 }
 
+// Check runs a real mapping through the same command and environment as the worker.
+func (r Retracer) Check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := r.restore(ctx, []byte("example.Demo -> a:\n    void run() -> b\n"), "java.lang.Exception\n    at a.b(SourceFile:1)\n")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(result, "example.Demo.run(") {
+		return errors.New("unexpected Retrace output")
+	}
+	return nil
+}
+
 func (r Retracer) restore(ctx context.Context, mapping []byte, stack string) (string, error) {
 	dir, err := os.MkdirTemp("", "logcenter-retrace-")
 	if err != nil {
@@ -45,6 +59,16 @@ func (r Retracer) restore(ctx context.Context, mapping []byte, stack string) (st
 		cmd = exec.CommandContext(ctx, r.Binary, mapPath, tracePath)
 	} else {
 		cmd = exec.CommandContext(ctx, r.Java, "-cp", r.Jar, "com.android.tools.r8.retrace.Retrace", mapPath, tracePath)
+	}
+	// A conflicting local Java configuration must not affect the managed runtime.
+	if r.Binary == "" {
+		cmd.Env = []string{"JAVA_HOME=" + filepath.Dir(filepath.Dir(r.Java)), "LANG=C.UTF-8"}
+		for _, name := range []string{"PATH", "HOME", "TMPDIR", "SystemRoot"} {
+			if v, ok := os.LookupEnv(name); ok {
+				cmd.Env = append(cmd.Env, name+"="+v)
+			}
+		}
+		cmd.Args = append([]string{cmd.Args[0], "-Dfile.encoding=UTF-8"}, cmd.Args[1:]...)
 	}
 	stdout, stderr := &boundedOutput{limit: 2 * 1024 * 1024}, &boundedOutput{limit: 64 * 1024}
 	cmd.Stdout, cmd.Stderr, cmd.Dir = stdout, stderr, dir
@@ -85,7 +109,11 @@ func (s *Server) RunRetrace(ctx context.Context, retracer Retracer) {
 		if err != nil && ctx.Err() == nil {
 			slog.Error("retrace worker failed", "error", err)
 		}
-		if !processed || err != nil {
+		projectProcessed, projectErr := s.retraceProjectNext(ctx, retracer)
+		if projectErr != nil && ctx.Err() == nil {
+			slog.Error("project retrace failed", "error", projectErr)
+		}
+		if (!processed && !projectProcessed) || err != nil || projectErr != nil {
 			select {
 			case <-ctx.Done():
 				return
@@ -97,13 +125,14 @@ func (s *Server) RunRetrace(ctx context.Context, retracer Retracer) {
 
 func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, error) {
 	q := s.store.read()
-	var installationID, recordID, content string
+	var installationID, userID, recordID, content string
 	var mapping []byte
-	err := q.row(ctx, `SELECT r.installation_id, r.id, r.content, b.mapping
+	err := q.row(ctx, `SELECT r.installation_id, i.user_id, r.id, r.content, b.mapping
 		FROM records r JOIN builds b ON r.application_id = b.application_id AND r.build_id = b.build_id
+		JOIN installations i ON i.id = r.installation_id
 		WHERE (r.retrace_status = 'pending' AND b.mapping_sha IS NULL)
 			OR (? AND r.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_sha IS NOT NULL)
-		ORDER BY r.received_at, r.installation_id, r.seq LIMIT 1`, retracer.configured()).Scan(&installationID, &recordID, &content, &mapping)
+		ORDER BY r.received_at, r.installation_id, r.seq LIMIT 1`, retracer.configured()).Scan(&installationID, &userID, &recordID, &content, &mapping)
 	if absent(err) {
 		return false, nil
 	}
@@ -115,6 +144,9 @@ func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, erro
 			WHERE installation_id = ? AND id = ? AND retrace_status = 'pending'
 			AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.application_id = records.application_id
 				AND b.build_id = records.build_id AND b.mapping_sha IS NOT NULL)`, installationID, recordID)
+		if err == nil {
+			s.events.publish(logTopic{"installation", installationID}, logTopic{"user", userID})
+		}
 		return true, err
 	}
 
@@ -134,5 +166,45 @@ func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, erro
 	_, err = q.exec(ctx, `UPDATE records SET retrace_status = ?, restored_stack = ?, retrace_error = ?
 		WHERE installation_id = ? AND id = ? AND retrace_status IN ('pending', 'mapping_missing')`,
 		status, stack, reason, installationID, recordID)
+	if err == nil {
+		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", userID})
+	}
+	return true, err
+}
+
+func (s *Server) retraceProjectNext(ctx context.Context, retracer Retracer) (bool, error) {
+	q := s.store.read()
+	var projectID, logID, original string
+	var mapping []byte
+	err := q.row(ctx, `SELECT t.project_id, t.log_id, t.original_stack, b.mapping
+		FROM project_log_stacks t JOIN builds b ON t.application_id = b.application_id AND t.build_id = b.build_id
+		WHERE (? AND t.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_sha IS NOT NULL)
+			OR (t.retrace_status = 'pending' AND b.mapping_sha IS NULL)
+		ORDER BY t.project_id, t.log_id LIMIT 1`, retracer.configured()).Scan(&projectID, &logID, &original, &mapping)
+	if absent(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	state := mappingMiss
+	var restored *string
+	if mapping != nil {
+		stack, err := retracer.restore(ctx, mapping, original)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if err != nil {
+			state = retraceFailed
+		} else {
+			state, restored = deobfuscated, &stack
+		}
+	}
+	_, err = q.exec(ctx, `UPDATE project_log_stacks SET retrace_status = ?, restored_stack = ?
+		WHERE project_id = ? AND log_id = ? AND retrace_status IN ('pending', 'mapping_missing')`,
+		state, restored, projectID, logID)
+	if err == nil {
+		s.events.publish(logTopic{"project", projectID})
+	}
 	return true, err
 }

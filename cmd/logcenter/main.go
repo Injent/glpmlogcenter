@@ -3,11 +3,9 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -15,6 +13,7 @@ import (
 	"time"
 
 	"logcenter/internal/diagnostics"
+	"logcenter/web"
 )
 
 var buildRevision = "development"
@@ -53,20 +52,19 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	retracer, err := retraceConfig()
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		api.RunRetrace(ctx, retracer)
+		runRetrace(ctx, api, filepath.Join(filepath.Dir(sqlitePath), "retrace"))
 	}()
 
-	staticDir := env("WEB_DIR", "web/dist")
-	web := http.FileServer(http.Dir(staticDir))
+	assets := web.Assets()
+	if dir := os.Getenv("WEB_DIR"); dir != "" {
+		assets = os.DirFS(dir)
+	}
+	console := http.FileServerFS(assets)
 	server := &http.Server{
 		Addr: env("LISTEN_ADDR", "127.0.0.1:8080"),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,15 +76,15 @@ func run() error {
 				api.ServeHTTP(w, r)
 				return
 			}
-			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'")
-			if r.URL.Path == "/" {
-				if _, err := os.Stat(filepath.Join(staticDir, "index.html")); err != nil {
-				http.Error(w, "The console has not been built. Run npm run build in web/.", http.StatusServiceUnavailable)
-					return
-				}
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; font-src 'self' data:; script-src 'self'; object-src 'none'; frame-ancestors 'none'")
+			path := r.URL.Path
+			if path == "/" || path == "/tracking" || path == "/installations" || path == "/builds" || path == "/settings" ||
+				strings.HasPrefix(path, "/tracking/") || strings.HasPrefix(path, "/installations/") ||
+				strings.HasPrefix(path, "/projects/") {
 				w.Header().Set("Cache-Control", "no-cache")
+				r.URL.Path = "/"
 			}
-			web.ServeHTTP(w, r)
+			console.ServeHTTP(w, r)
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       90 * time.Second,
@@ -94,6 +92,7 @@ func run() error {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    32 * 1024,
 	}
+	server.RegisterOnShutdown(api.CloseStreams)
 	result := make(chan error, 1)
 	go func() {
 		slog.Info("logcenter listening", "address", server.Addr, "postgresql", databaseURL != "")
@@ -122,33 +121,4 @@ func env(name, fallback string) string {
 		return value
 	}
 	return fallback
-}
-
-func retraceConfig() (diagnostics.Retracer, error) {
-	cfg := diagnostics.Retracer{Binary: os.Getenv("RETRACE_BIN"), Java: env("JAVA_BIN", "java"), Jar: os.Getenv("RETRACE_JAR")}
-	var err error
-	switch {
-	case cfg.Binary != "" && cfg.Jar != "":
-		return cfg, errors.New("configure either RETRACE_BIN or RETRACE_JAR")
-	case cfg.Binary != "":
-		cfg.Binary, err = exec.LookPath(cfg.Binary)
-		if err == nil {
-			cfg.Binary, err = filepath.Abs(cfg.Binary)
-		}
-	case cfg.Jar != "":
-		cfg.Jar, err = filepath.Abs(cfg.Jar)
-		if err == nil {
-			_, err = os.Stat(cfg.Jar)
-		}
-		if err == nil {
-			cfg.Java, err = exec.LookPath(cfg.Java)
-		}
-		if err == nil {
-			cfg.Java, err = filepath.Abs(cfg.Java)
-		}
-	}
-	if err != nil {
-		return cfg, fmt.Errorf("configure R8 Retrace: %w", err)
-	}
-	return cfg, nil
 }

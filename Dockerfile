@@ -12,6 +12,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY web/embed.go web/
+COPY --from=web /src/web/dist/ web/dist/
 ARG SOURCE_REVISION=development
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-X main.buildRevision=${SOURCE_REVISION}" -o /out/logcenter ./cmd/logcenter
 
@@ -22,7 +24,6 @@ RUN apt-get update \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/logcenter
 WORKDIR /app
 COPY --from=backend /out/logcenter /usr/local/bin/logcenter
-COPY --from=web /src/web/dist/ web/dist/
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/logcenter"]

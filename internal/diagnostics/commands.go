@@ -95,7 +95,7 @@ func (s *Server) createCommand(w http.ResponseWriter, r *http.Request, p princip
 			ID: id(), InstallationID: installationID, Range: input.interval, Types: input.Types,
 			ExpiresAt: input.ExpiresAt.UTC(), Status: waiting, Source: "manual", CreatedAt: now, UpdatedAt: now,
 		}
-		if value.ExpiresAt.After(*i.Policy.ExpiresAt) {
+		if i.Policy.ExpiresAt != nil && value.ExpiresAt.After(*i.Policy.ExpiresAt) {
 			value.ExpiresAt = *i.Policy.ExpiresAt
 		}
 		var pending int
@@ -111,6 +111,7 @@ func (s *Server) createCommand(w http.ResponseWriter, r *http.Request, p princip
 	if err != nil {
 		return err
 	}
+	s.events.publishDevice(userID, installationID)
 	return writeJSON(w, http.StatusCreated, value)
 }
 
@@ -185,6 +186,7 @@ func (s *Server) finishCommand(w http.ResponseWriter, r *http.Request, p princip
 	}
 	ctx, installationID, commandID := r.Context(), r.PathValue("id"), r.PathValue("commandId")
 	var c command
+	var changed bool
 	err := s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
 		i, err := appInstallation(ctx, q, installationID, p)
 		if err != nil {
@@ -225,10 +227,15 @@ func (s *Server) finishCommand(w http.ResponseWriter, r *http.Request, p princip
 			return err
 		}
 		_, err = q.exec(ctx, "UPDATE installations SET last_contact = ? WHERE id = ?", now.UnixNano(), installationID)
+		changed = err == nil
 		return err
 	})
 	if err != nil {
 		return err
+	}
+	if changed {
+		s.notifyTrackingList(ctx, p.Subject)
+		s.events.publishDevice(p.Subject, installationID)
 	}
 	return writeJSON(w, 200, c)
 }
