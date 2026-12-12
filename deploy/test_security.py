@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import check_policy
 import install
 import server
 
@@ -153,19 +152,6 @@ class DeploymentRecoveryTests(unittest.TestCase):
                 self.assertEqual(1, call.call_count)
                 backup.assert_not_called()
             self.assertEqual(PREVIOUS, server.state_read(state / "current.json"))
-
-
-class RepositoryPolicyTests(unittest.TestCase):
-    def test_only_protected_main_can_deploy(self):
-        environment = {"deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False}}
-        policies = {"branch_policies": [{"name": "main", "type": "branch"}]}
-        check_policy.validate({"protected": True}, environment, policies)
-        for branch, env, rules in (({}, environment, policies), ({"protected": True}, {}, policies),
-                ({"protected": True}, environment, {"branch_policies": [{"name": "*", "type": "branch"}]}),
-                ({"protected": True}, environment, {"branch_policies": [{"name": "main", "type": "tag"}]}),
-                ({"protected": True}, environment, {"branch_policies": policies["branch_policies"] * 2})):
-            with self.subTest(branch=branch, env=env, rules=rules), self.assertRaises(ValueError):
-                check_policy.validate(branch, env, rules)
 
 
 @unittest.skipUnless(Path("/usr/sbin/sshd").exists() and Path("/run/sshd").exists(), "sshd parser not installed")

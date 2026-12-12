@@ -59,7 +59,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
       packages: write
     outputs:
       image: ${{ steps.publish.outputs.image }}
@@ -67,10 +66,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Require protected main and production environment
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/check_policy.py
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
@@ -95,7 +90,7 @@ jobs:
 
   deploy:
     needs: publish
-    environment: production
+    if: github.repository == 'Injent/glpmlogcenter' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -113,11 +108,11 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${DEPLOY_HOST:?Set production variable DEPLOY_HOST}"
-          : "${DEPLOY_USER:?Set production variable DEPLOY_USER}"
-          : "${DEPLOY_PORT:?Set production variable DEPLOY_PORT}"
-          : "${DEPLOY_SSH_KEY:?Set production secret DEPLOY_SSH_KEY}"
-          : "${DEPLOY_KNOWN_HOSTS:?Set production secret DEPLOY_KNOWN_HOSTS}"
+          : "${DEPLOY_HOST:?Set repository variable DEPLOY_HOST}"
+          : "${DEPLOY_USER:?Set repository variable DEPLOY_USER}"
+          : "${DEPLOY_PORT:?Set repository variable DEPLOY_PORT}"
+          : "${DEPLOY_SSH_KEY:?Set repository secret DEPLOY_SSH_KEY}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set repository secret DEPLOY_KNOWN_HOSTS}"
           [[ "$DEPLOY_USER" == glpm_workspace ]]
           [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]]
           [[ "$LOGCENTER_IMAGE" =~ ^ghcr\.io/injent/glpmlogcenter@sha256:[0-9a-f]{64}$ ]]

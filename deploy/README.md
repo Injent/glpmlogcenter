@@ -6,40 +6,31 @@
 
 ## GitHub
 
-В **Settings → Environments** создайте `production`. В **Deployment branches and tags**
-выберите **Selected branches and tags**, добавьте только **Branch: main**.
-Не выбирайте `Protected branches only`: без защиты веток эта настройка допускает все ветки.
-
-Внутри `production` задайте:
+Используется один сервер. В **Settings → Secrets and variables → Actions** задайте
+переменные и секреты самого репозитория. GitHub Environments для этого workflow не нужны.
 
 | Тип | Имя | Значение |
 |---|---|---|
-| Variable | `DEPLOY_HOST` | Адрес сервера |
-| Variable | `DEPLOY_PORT` | Внешний SSH-порт сервера |
-| Variable | `DEPLOY_USER` | `glpm_workspace` |
-| Secret | `DEPLOY_SSH_KEY` | Новый отдельный приватный ключ деплоя, не ключ туннеля БД |
-| Secret | `DEPLOY_KNOWN_HOSTS` | Проверенная строка ключа сервера `[адрес]:порт ssh-ed25519 …` |
+| Repository variable | `DEPLOY_HOST` | Адрес сервера |
+| Repository variable | `DEPLOY_PORT` | Внешний SSH-порт сервера |
+| Repository variable | `DEPLOY_USER` | `glpm_workspace` |
+| Repository secret | `DEPLOY_SSH_KEY` | Отдельный приватный ключ деплоя, не ключ туннеля БД |
+| Repository secret | `DEPLOY_KNOWN_HOSTS` | Проверенная строка ключа сервера `[адрес]:порт ssh-ed25519 …` |
 
-Удалите `DATABASE_URL` и прежний `DEPLOY_SSH_KEY` из **Repository secrets** после
-переноса настройки. Новый workflow не получает пароль БД и ключи приложения из GitHub.
-Секреты окружения должны быть доступны только заданиям для `production`.
+Три переменные задают подключение к существующему серверу. В два секрета вставьте
+полное содержимое соответствующих файлов. Настройки приложения (`DATABASE_URL`,
+`APP_SIGNING_KEY`, `OPERATOR_KEYS`, `CI_KEYS`) хранятся на сервере и этим workflow
+из GitHub не передаются. Старые копии этих четырёх секретов можно убрать из GitHub.
 
-В **Settings → Rules → Rulesets** защитите `main`:
+После успешных тестов и сборки push в `main` автоматически публикует образ и обновляет
+единственный сервер. Деплой также можно запустить через **Actions → Deploy LogCenter →
+Run workflow**, выбрав `main`. Pull request и другие ветки запускают только проверки.
+Наличие GitHub Environment, защиты ветки или ручного одобрения не является условием запуска.
 
-- Require a pull request before merging: минимум одно одобрение другим человеком.
-- Dismiss stale approvals и Require approval of the most recent reviewable push.
-- Require status checks to pass: `verify` из workflow Deploy LogCenter.
-- Запрет force push и удаления ветки; не добавляйте обход правил для обычных участников.
-
-Публичность репозитория не даёт посетителям доступ к деплою. Существенны права на
-изменение `main`, workflow и настроек окружения. Владелец репозитория остаётся доверенным
-администратором. При необходимости добавьте required reviewer для самого `production`;
-без него деплой происходит автоматически после проверенного слияния в `main`.
-
-Workflow проверяет наличие защиты `main` и разрешение только этой ветки для `production`.
-Проверка наличия защиты не заменяет настройку перечисленных правил администратором.
-Pull request и push в другие ветки выполняют тесты без ключа сервера и без публикации образа.
-Self-hosted runner на сервере организации не требуется.
+Доступ на изменение репозитория следует выдавать доверенным участникам: пользователь
+с write-доступом может изменить workflow и использовать repository secrets. Ключ
+деплоя на сервере разрешает только фиксированную команду обновления LogCenter и статус.
+Rootless-контейнер и PostgreSQL продолжают работать с ограниченными правами.
 
 ## Однократная установка администратором сервера
 
