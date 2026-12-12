@@ -17,6 +17,8 @@ import (
 	"logcenter/internal/diagnostics"
 )
 
+var buildRevision = "development"
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("logcenter stopped", "error", err)
@@ -68,6 +70,7 @@ func run() error {
 	server := &http.Server{
 		Addr: env("LISTEN_ADDR", "127.0.0.1:8080"),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-LogCenter-Revision", buildRevision)
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("X-Frame-Options", "DENY")
 			w.Header().Set("Referrer-Policy", "no-referrer")

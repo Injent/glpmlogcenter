@@ -12,7 +12,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-RUN CGO_ENABLED=1 go build -trimpath -o /out/logcenter ./cmd/logcenter
+ARG SOURCE_REVISION=development
+RUN CGO_ENABLED=1 go build -trimpath -ldflags="-X main.buildRevision=${SOURCE_REVISION}" -o /out/logcenter ./cmd/logcenter
 
 FROM debian:bookworm-slim
 RUN apt-get update \
