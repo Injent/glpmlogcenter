@@ -3,8 +3,6 @@ package diagnostics
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,22 +41,17 @@ func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, p principal)
 	if err != nil || !build.valid() || len(hash) != 64 {
 		return fail(422, "invalid_mapping_metadata", "build metadata and a SHA-256 digest are required")
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024*1024))
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		return fail(413, "body_too_large", "mapping exceeds 64 MiB")
-	}
+	data, err := readMapping(w, r, hash)
 	if err != nil {
 		return err
-	}
-	if len(data) == 0 || fingerprint(data) != hash {
-		return fail(422, "mapping_digest_mismatch", "mapping body must be nonempty and match its SHA-256 digest")
 	}
 	ctx := r.Context()
 	projectID := r.PathValue("projectId")
 	stored := build.forProject(projectID)
-	lock := "build:" + build.ApplicationID + ":" + build.BuildID
+	scope := build.ApplicationID
+	lock := "mappings:" + scope
 	if projectID != "" {
+		scope = projectBuildPrefix(projectID)
 		lock = projectLock(projectID)
 	}
 	err = s.store.write(ctx, lock, func(q querySet) error {
@@ -72,8 +65,9 @@ func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, p principal)
 			return err
 		}
 		var current sql.NullString
-		err := q.row(ctx, "SELECT mapping_sha FROM builds WHERE application_id = ? AND build_id = ?",
-			stored.ApplicationID, stored.BuildID).Scan(&current)
+		var registered sql.NullInt64
+		err := q.row(ctx, "SELECT mapping_sha,mapping_at FROM builds WHERE application_id = ? AND build_id = ?",
+			stored.ApplicationID, stored.BuildID).Scan(&current, &registered)
 		if err != nil {
 			return err
 		}
@@ -81,10 +75,18 @@ func (s *Server) putMapping(w http.ResponseWriter, r *http.Request, p principal)
 			if current.String != hash {
 				return fail(409, "mapping_conflict", "another mapping is already registered for this build")
 			}
-			return nil
+			if registered.Valid {
+				return nil
+			}
 		}
-		if _, err := q.exec(ctx, `UPDATE builds SET mapping_sha = ?, mapping = ?, mapping_at = ?
-			WHERE application_id = ? AND build_id = ?`, hash, data, now.UnixNano(), stored.ApplicationID, stored.BuildID); err != nil {
+		if err := saveMappingBlob(ctx, q, scope, hash, data); err != nil {
+			return err
+		}
+		if _, err := q.exec(ctx, `UPDATE builds SET mapping_sha = ?, mapping_at = ?
+			WHERE application_id = ? AND build_id = ?`, hash, now.UnixNano(), stored.ApplicationID, stored.BuildID); err != nil {
+			return err
+		}
+		if err := pruneMappings(ctx, q, scope); err != nil {
 			return err
 		}
 		if projectID != "" {
@@ -146,7 +148,7 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request, _ principal)
 		f.add("b.application_id = ?", prefix+value)
 	}
 	return scanPage(ctx, w, r, q, `SELECT b.application_id, b.build_id, b.variant, b.version_code,
-		b.version_name, b.mapping_sha, b.mapping_at,
+		b.version_name, CASE WHEN b.mapping_at IS NOT NULL THEN b.mapping_sha END, b.mapping_at,
 		(SELECT COUNT(*) FROM `+stackTable+` r WHERE r.application_id = b.application_id AND r.build_id = b.build_id
 			AND r.retrace_status IN ('pending', 'mapping_missing')),
 		(SELECT COUNT(*) FROM `+stackTable+` r WHERE r.application_id = b.application_id AND r.build_id = b.build_id

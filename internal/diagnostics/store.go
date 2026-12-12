@@ -60,6 +60,9 @@ func OpenStore(ctx context.Context, databaseURL, sqlitePath string) (*Store, err
 		if err := migrateTracking(ctx, q); err != nil {
 			return err
 		}
+		if err := migrateMappings(ctx, q); err != nil {
+			return err
+		}
 		_, err := q.exec(ctx, `UPDATE tracked_users SET expires_at = 0 WHERE stopped_at IS NULL AND expires_at > ?`, time.Now().UnixNano())
 		return err
 	})

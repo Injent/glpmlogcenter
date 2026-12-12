@@ -49,9 +49,11 @@ class CommandBoundaryTests(unittest.TestCase):
             with self.subTest(status=status), patch.object(server.urllib.request, "build_opener", return_value=opener):
                 self.assertEqual(200 <= status < 300, server.health(8080))
 
-    def test_health_patch_preserves_all_other_installed_code(self):
+    def test_runtime_patch_preserves_all_other_installed_code(self):
         current = Path(server.__file__).read_bytes()
-        before = current.replace(update_healthcheck.NEW.encode(), update_healthcheck.OLD.encode())
+        previous = current.replace(update_healthcheck.LARGE_TMP, update_healthcheck.SMALL_TMP)
+        self.assertEqual(current, update_healthcheck.patched(previous))
+        before = previous.replace(update_healthcheck.NEW.encode(), update_healthcheck.OLD.encode())
         self.assertEqual(current, update_healthcheck.patched(before))
         with self.assertRaises(RuntimeError):
             update_healthcheck.patched(before + b"\n# unexpected modification\n")
@@ -76,7 +78,7 @@ class CommandBoundaryTests(unittest.TestCase):
 
     def test_runtime_cannot_bind_publicly_mount_host_home_or_get_root(self):
         command = server.container_command(TARGET, 8080, "/home/glpm_workspace/.local/share/glpm-logcenter/data")
-        for required in ("--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+        for required in ("--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
                          "--publish=127.0.0.1:8080:8080", "--memory=768m", "--cpus=1", "--pids-limit=256",
                          "--user=10001:10001", "--network=slirp4netns:allow_host_loopback=false"):
             self.assertIn(required, command)

@@ -217,3 +217,12 @@ CREATE TABLE IF NOT EXISTS tracking_upload_settings (
     upload_from BIGINT NOT NULL,
     interval_seconds BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS mapping_blobs (
+    scope TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    content BLOB NOT NULL,
+    PRIMARY KEY (scope, sha)
+);
+
+CREATE INDEX IF NOT EXISTS builds_with_mappings ON builds (mapping_at DESC) WHERE mapping_at IS NOT NULL;

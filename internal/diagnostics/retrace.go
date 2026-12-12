@@ -11,14 +11,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
 
 type Retracer struct {
-	Binary string
-	Java   string
-	Jar    string
+	FallbackDir string
+	Binary      string
+	Java        string
+	Jar         string
 }
 
 func (r Retracer) configured() bool {
@@ -29,7 +31,11 @@ func (r Retracer) configured() bool {
 func (r Retracer) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	result, err := r.restore(ctx, []byte("example.Demo -> a:\n    void run() -> b\n"), "java.lang.Exception\n    at a.b(SourceFile:1)\n")
+	mapping, err := compressMapping([]byte("example.Demo -> a:\n    void run() -> b\n"))
+	if err != nil {
+		return err
+	}
+	result, err := r.restore(ctx, mapping, "java.lang.Exception\n    at a.b(SourceFile:1)\n")
 	if err != nil {
 		return err
 	}
@@ -40,18 +46,20 @@ func (r Retracer) Check(ctx context.Context) error {
 }
 
 func (r Retracer) restore(ctx context.Context, mapping []byte, stack string) (string, error) {
-	dir, err := os.MkdirTemp("", "logcenter-retrace-")
+	dir, err := prepareTrace("", mapping, stack)
+	// An older container can still have a 16 MiB tmpfs. Even an updated
+	// tmpfs needs space for stack.txt alongside a maximum-size mapping.
+	if errors.Is(err, syscall.ENOSPC) && r.FallbackDir != "" {
+		if err := os.MkdirAll(r.FallbackDir, 0700); err != nil {
+			return "", err
+		}
+		dir, err = prepareTrace(r.FallbackDir, mapping, stack)
+	}
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
 	mapPath, tracePath := filepath.Join(dir, "mapping.txt"), filepath.Join(dir, "stack.txt")
-	if err := os.WriteFile(mapPath, mapping, 0600); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(tracePath, []byte(stack), 0600); err != nil {
-		return "", err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
@@ -127,11 +135,11 @@ func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, erro
 	q := s.store.read()
 	var installationID, projectID, userID, recordID, content string
 	var mapping []byte
-	err := q.row(ctx, `SELECT r.installation_id, COALESCE(i.project_id,''),i.user_id, r.id, r.content, b.mapping
+	err := q.row(ctx, `SELECT r.installation_id, COALESCE(i.project_id,''),i.user_id, r.id, r.content, m.content
 		FROM records r JOIN builds b ON r.application_id = b.application_id AND r.build_id = b.build_id
-		JOIN installations i ON i.id = r.installation_id
-		WHERE (r.retrace_status = 'pending' AND b.mapping_sha IS NULL)
-			OR (? AND r.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_sha IS NOT NULL)
+		JOIN installations i ON i.id = r.installation_id `+mappingJoin+`
+		WHERE (r.retrace_status = 'pending' AND b.mapping_at IS NULL)
+			OR (? AND r.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_at IS NOT NULL)
 		ORDER BY r.received_at, r.installation_id, r.seq LIMIT 1`, retracer.configured()).Scan(&installationID, &projectID, &userID, &recordID, &content, &mapping)
 	if absent(err) {
 		return false, nil
@@ -143,7 +151,7 @@ func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, erro
 		_, err := q.exec(ctx, `UPDATE records SET retrace_status = 'mapping_missing'
 			WHERE installation_id = ? AND id = ? AND retrace_status = 'pending'
 			AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.application_id = records.application_id
-				AND b.build_id = records.build_id AND b.mapping_sha IS NOT NULL)`, installationID, recordID)
+				AND b.build_id = records.build_id AND b.mapping_at IS NOT NULL)`, installationID, recordID)
 		if err == nil {
 			s.events.publish(logTopic{"installation", installationID}, logTopic{"user", scopedUser(projectID, userID)})
 		}
@@ -176,10 +184,10 @@ func (s *Server) retraceProjectNext(ctx context.Context, retracer Retracer) (boo
 	q := s.store.read()
 	var projectID, logID, original string
 	var mapping []byte
-	err := q.row(ctx, `SELECT t.project_id, t.log_id, t.original_stack, b.mapping
-		FROM project_log_stacks t JOIN builds b ON t.application_id = b.application_id AND t.build_id = b.build_id
-		WHERE (? AND t.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_sha IS NOT NULL)
-			OR (t.retrace_status = 'pending' AND b.mapping_sha IS NULL)
+	err := q.row(ctx, `SELECT t.project_id, t.log_id, t.original_stack, m.content
+		FROM project_log_stacks t JOIN builds b ON t.application_id = b.application_id AND t.build_id = b.build_id `+mappingJoin+`
+		WHERE (? AND t.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_at IS NOT NULL)
+			OR (t.retrace_status = 'pending' AND b.mapping_at IS NULL)
 		ORDER BY t.project_id, t.log_id LIMIT 1`, retracer.configured()).Scan(&projectID, &logID, &original, &mapping)
 	if absent(err) {
 		return false, nil
@@ -207,4 +215,29 @@ func (s *Server) retraceProjectNext(ctx context.Context, retracer Retracer) (boo
 		s.events.publish(logTopic{"project", projectID})
 	}
 	return true, err
+}
+
+func prepareTrace(parent string, mapping []byte, stack string) (string, error) {
+	dir, err := os.MkdirTemp(parent, "logcenter-retrace-")
+	if err != nil {
+		return "", err
+	}
+	err = os.WriteFile(filepath.Join(dir, "stack.txt"), []byte(stack), 0600)
+	if err == nil {
+		err = writeMapping(filepath.Join(dir, "mapping.txt"), mapping)
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func writeMapping(path string, mapping []byte) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = expandMapping(file, mapping, maxMappingSize)
+	return errors.Join(err, file.Close())
 }

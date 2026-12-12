@@ -176,7 +176,7 @@ def container_command(target, port, data):
             "--network=slirp4netns:allow_host_loopback=false", f"--publish=127.0.0.1:{port}:8080",
             "--userns=keep-id:uid=10001,gid=10001", "--user=10001:10001", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--read-only",
-            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m", "--memory=768m", "--memory-swap=768m",
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m", "--memory=768m", "--memory-swap=768m",
             "--cpus=1", "--pids-limit=256", "--log-driver=journald",
             f"--volume={data}:/var/lib/logcenter:rw",
             "--volume=/var/run/postgresql:/var/run/postgresql:ro",

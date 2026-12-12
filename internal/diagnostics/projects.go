@@ -119,6 +119,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, _ princip
 				return err
 			}
 		}
+		if _, err := q.exec(ctx, "DELETE FROM mapping_blobs WHERE scope=?", projectBuildPrefix(projectID)); err != nil {
+			return err
+		}
 		if _, err := q.exec(ctx, "DELETE FROM builds WHERE application_id LIKE ?", projectBuildPrefix(projectID)+"%"); err != nil {
 			return err
 		}

@@ -58,7 +58,7 @@ func runRetrace(ctx context.Context, api *diagnostics.Server, cache string) {
 }
 
 func prepareRetrace(ctx context.Context, cache string) (diagnostics.Retracer, func(), error) {
-	cfg := diagnostics.Retracer{Binary: os.Getenv("RETRACE_BIN"), Java: os.Getenv("JAVA_BIN"), Jar: os.Getenv("RETRACE_JAR")}
+	cfg := diagnostics.Retracer{FallbackDir: cache, Binary: os.Getenv("RETRACE_BIN"), Java: os.Getenv("JAVA_BIN"), Jar: os.Getenv("RETRACE_JAR")}
 	noop := func() {}
 	digest := os.Getenv("RETRACE_JAR_SHA256")
 	if cfg.Binary == "" && cfg.Jar == "" {
