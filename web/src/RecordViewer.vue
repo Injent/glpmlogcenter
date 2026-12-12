@@ -61,7 +61,8 @@ const filters = computed(() => ({
 }))
 
 const { data, busy, error, load } = useLoader(() => filters.value, async (filters, signal) => {
-  const query = props.hours ? { ...filters, ...recentRange(props.hours) } : filters
+  // New records may be timestamped slightly ahead of the browser clock.
+  const query = props.hours ? { ...filters, from: recentRange(props.hours).from, to: undefined } : filters
   const items = []
   let beforeSequence
   while (true) {
@@ -81,16 +82,16 @@ function isError(item) {
 const logLines = computed(() => data.value
   .filter(item => events.value || severity.value === 'all' || isError(item))
   .map(item => {
-    const prefix = item.log ? item.log.level + ' [' + item.log.tag + ']'
-      : item.event ? '[' + item.event.name + ']' : 'ERROR [' + item.exception.type + ']'
+    const prefix = item.log ? item.log.level.slice(0, 1)
+      : item.event ? '[' + item.event.name + ']' : 'E [' + item.exception.type + ']'
     const content = item.log?.message ?? item.exception?.message ??
-      item.event.operationId ?? ''
+      item.event?.operationId ?? ''
     return { item, fields: [date(item.deviceAt), prefix, content] }
   }))
 
 const matches = computed(() => {
   const value = search.value
-  let count = 0
+  const hits = []
   const pattern = value ? new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : null
   const lines = logLines.value.map(line => ({
     item: line.item,
@@ -100,14 +101,15 @@ const matches = computed(() => {
       let start = 0
       for (const match of text.matchAll(pattern)) {
         if (match.index > start) pieces.push({ text: text.slice(start, match.index) })
-        pieces.push({ text: match[0], hit: count++ })
+        pieces.push({ text: match[0], hit: hits.length })
+        hits.push(line.item.recordId)
         start = match.index + match[0].length
       }
       if (start < text.length) pieces.push({ text: text.slice(start) })
       return pieces
     }),
   }))
-  return { lines, count }
+  return { lines, hits, count: hits.length, query: search.value }
 })
 
 function scrollTo(selector) {
@@ -129,9 +131,23 @@ watch([search, severity, filters], () => {
   active.value = 0
   void revealMatch()
 })
-watch(() => matches.value.count, (count, previous) => {
-  if (active.value >= count) active.value = 0
-  if (count && !previous) void revealMatch()
+// Keep the selected occurrence when live batches prepend newer records.
+watch(data, () => {
+  const viewport = consoleText.value?.closest('[data-record-viewport]')
+  if (!viewport) return
+  const atTop = viewport.scrollTop === 0
+  if (search.value && matches.value.count) {
+    void revealMatch()
+  } else if (atTop && !props.context) {
+    nextTick(() => { viewport.scrollTop = 0 })
+  }
+})
+watch(matches, (next, previous) => {
+  if (next.query !== previous.query) return
+  const id = previous.hits[active.value]
+  const index = id == null ? -1 : next.hits.indexOf(id)
+  active.value = index < 0 ? 0 : index + active.value - previous.hits.indexOf(id)
+  if (active.value >= next.count) active.value = 0
 })
 watch(logLines, async (lines) => {
   if (!props.context || search.value || !lines.length) return
@@ -211,7 +227,7 @@ function showDetail(item) {
           <m3e-icon slot="leading" name="search" variant="outlined" aria-hidden="true" />
           <input slot="input" v-model="search" type="search" maxlength="256" placeholder="Поиск по тексту" aria-label="Поиск по тексту"
             @keydown.arrow-up.prevent="step(-1)" @keydown.arrow-down.prevent="step(1)"
-            @keydown.enter.prevent="step($event.shiftKey ? -1 : 1)">
+            @keydown.enter.stop.prevent="!$event.isComposing && step($event.shiftKey ? -1 : 1)">
         </m3e-search-bar>
         <m3e-icon-button variant="outlined" aria-label="Предыдущее совпадение" :disabled="!matches.count" @click="step(-1)">
           <m3e-icon name="keyboard_arrow_up" variant="rounded" />
@@ -219,36 +235,34 @@ function showDetail(item) {
         <m3e-icon-button variant="outlined" aria-label="Следующее совпадение" :disabled="!matches.count" @click="step(1)">
           <m3e-icon name="keyboard_arrow_down" variant="rounded" />
         </m3e-icon-button>
+        <span v-if="search" class="record-count" role="status">
+          {{ matches.count ? active + 1 : 0 }} из {{ matches.count }}
+        </span>
       </div>
-      <span v-if="search" class="muted" role="status">
-        {{ matches.count ? (active + 1) + ' из ' + matches.count : 'Совпадений нет' }}
-      </span>
       <span class="muted">{{ timezone }}</span>
     </div>
 
     <m3e-callout v-if="error" variant="error" role="alert">{{ error }}</m3e-callout>
-    <m3e-card variant="outlined" class="record-card">
-      <div slot="content" class="record-window" data-record-viewport tabindex="0" role="region"
-        :aria-label="events ? 'Текст событий' : 'Текст логов'">
-        <div ref="consoleText">
-          <m3e-loading-indicator v-if="busy && !matches.lines.length" aria-label="Загрузка записей" />
-          <p v-else-if="!matches.lines.length && !error" class="muted">
-            {{ events ? 'В этом периоде нет событий.' : 'В этом периоде нет логов по выбранным фильтрам.' }}
-          </p>
-          <div v-for="line in matches.lines" :key="line.item.recordId" class="record-line" :data-sequence="line.item.sequence">
-            <pre><span v-for="(parts, field) in line.fields" :key="field"
-              :class="{ 'record-time': field === 0, 'record-tag': field === 1, 'record-error': field === 1 && isError(line.item) }"
-              ><template v-if="field">{{ '  ' }}</template><template v-for="(part, index) in parts" :key="index"
-                ><mark v-if="part.hit != null" :aria-current="part.hit === active">{{ part.text }}</mark
-                ><template v-else>{{ part.text }}</template></template></span></pre>
-            <m3e-icon-button v-if="line.item.event || line.item.exception"
-              :aria-label="line.item.event ? 'Сведения о событии' : 'Открыть стек исключения'" @click="showDetail(line.item)">
-              <m3e-icon name="info" variant="outlined" />
-            </m3e-icon-button>
-          </div>
+    <div class="record-window" data-record-viewport tabindex="0" role="region"
+      :aria-label="events ? 'Текст событий' : 'Текст логов'">
+      <div ref="consoleText">
+        <m3e-loading-indicator v-if="busy && !matches.lines.length" aria-label="Загрузка записей" />
+        <p v-else-if="!matches.lines.length && !error" class="muted">
+          {{ events ? 'В этом периоде нет событий.' : 'В этом периоде нет логов по выбранным фильтрам.' }}
+        </p>
+        <div v-for="line in matches.lines" :key="line.item.recordId" class="record-line" :data-sequence="line.item.sequence">
+          <pre><span v-for="(parts, field) in line.fields" :key="field"
+            :class="{ 'record-time': field === 0, 'record-tag': field === 1, 'record-error': field === 1 && isError(line.item) }"
+            ><template v-if="field">{{ '  ' }}</template><template v-for="(part, index) in parts" :key="index"
+              ><mark v-if="part.hit != null" :aria-current="part.hit === active">{{ part.text }}</mark
+              ><template v-else>{{ part.text }}</template></template></span></pre>
+          <m3e-icon-button v-if="line.item.event || line.item.exception"
+            :aria-label="line.item.event ? 'Сведения о событии' : 'Открыть стек исключения'" @click="showDetail(line.item)">
+            <m3e-icon name="info" variant="outlined" />
+          </m3e-icon-button>
         </div>
       </div>
-    </m3e-card>
+    </div>
 
     <m3e-dialog :open.prop="!!detail" dismissible close-label="Закрыть" class="app-dialog" @closed="detail = null">
       <span slot="header">{{ events ? 'Сведения о событии' : 'Исключение' }}</span>

@@ -1,13 +1,13 @@
-const timestamp = new Intl.DateTimeFormat('ru-RU', {
-  dateStyle: 'medium', timeStyle: 'medium',
-})
+const pad = value => String(value).padStart(2, '0')
 
 export const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export function date(value) {
   if (!value) return '—'
   const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? '—' : timestamp.format(parsed)
+  if (Number.isNaN(parsed.getTime())) return '—'
+  return `${parsed.getFullYear()}.${pad(parsed.getMonth() + 1)}.${pad(parsed.getDate())} ` +
+    `${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`
 }
 
 export const range = (value) => value ? date(value.from) + ' — ' + date(value.to) : '—'

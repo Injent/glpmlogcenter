@@ -130,10 +130,16 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, _ principal)
 	client := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
 	send := func(message string) bool {
 		_ = client.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		_, err := io.WriteString(w, message)
-		return err == nil && client.Flush() == nil
+		if err != nil || client.Flush() != nil {
+			return false
+		}
+		// The idle interval is longer than the per-write timeout.
+		_ = client.SetWriteDeadline(time.Time{})
+		return true
 	}
 	const deviceUpdate = "event: device\ndata: changed\n\n"
 	if !send(update) || (deviceChanges != nil && !send(deviceUpdate)) {
@@ -157,7 +163,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, _ principal)
 				return nil
 			}
 		case <-heartbeat.C:
-			if !send(": heartbeat\n\n") {
+			if !send("event: heartbeat\ndata: alive\n\n") {
 				return nil
 			}
 		}

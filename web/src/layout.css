@@ -116,18 +116,24 @@ m3e-button.danger { --m3e-button-unselected-label-text-color: var(--md-sys-color
 
 .details { margin: 0; }
 .device-data-tabs { overflow-anchor: none; }
-.device-data-tabs > m3e-tab-panel {
-  block-size: clamp(26rem, 68dvh, 58rem);
+.device-details-pane m3e-tab-panel { overflow: visible; min-inline-size: 0; }
+.device-data-tabs > m3e-tab-panel:not(#device-data-logs, #device-data-events) {
+  max-block-size: clamp(26rem, 68dvh, 58rem);
   overflow: auto;
-  scrollbar-width: none;
 }
 .device-data-tabs > m3e-tab-panel > .stack { padding: .5rem .125rem; }
-.record-controls m3e-form-field { margin-block-start: 8px; }
+.record-controls m3e-form-field { margin-block-start: 8px; min-inline-size: 0; max-inline-size: 100%; }
 .record-controls > m3e-form-field { inline-size: 12rem; }
 .record-controls > .session-field { inline-size: 17rem; }
 .record-search { display: flex; flex: 1 1 16rem; align-items: center; gap: .5rem; min-inline-size: 0; }
 .record-search > m3e-search-bar { flex: 1; min-inline-size: 0; max-inline-size: 22rem; }
 .record-search > m3e-icon-button { flex: none; }
+.record-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 32rem) {
+  .record-controls > * { flex: 1 1 100%; min-width: 0; }
+  .record-search { flex-wrap: wrap; }
+  .record-search > m3e-search-bar { flex-basis: 100%; max-inline-size: none; }
+}
 .details dt { color: var(--md-sys-color-on-surface-variant); }
 .details dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .credentials-list { grid-template-columns: minmax(0, 1fr); }
@@ -177,27 +183,25 @@ m3e-button.danger { --m3e-button-unselected-label-text-color: var(--md-sys-color
 .search-field { inline-size: min(100%, 22rem); }
 .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.record-viewer {
-  box-sizing: border-box;
-  block-size: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.record-viewer > :not(.record-card) { flex-shrink: 0; }
-.record-card { flex: 1 1 0; min-block-size: 16rem; }
 .record-window {
-  flex: 1;
-  min-block-size: 0;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  block-size: clamp(24rem, 72dvh, 80rem);
+  padding: .75rem .25rem;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 12px;
   overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
+  overscroll-behavior-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  background: var(--md-sys-color-surface);
 }
-
+.record-window:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+.record-window p { padding-inline: .75rem; }
 .record-window pre, .payload { overflow-wrap: anywhere; white-space: pre-wrap; font: .9rem/1.6 ui-monospace, monospace; }
 .record-window pre { margin: 0; }
-.record-window mark { color: var(--md-sys-color-on-secondary-container); background: var(--md-sys-color-secondary-container); }
-.record-window mark[aria-current="true"] { color: var(--md-sys-color-on-primary); background: var(--md-sys-color-primary); }
+.record-window mark { color: #171400; background: #ffef00; border-radius: 2px; }
+.record-window mark[aria-current="true"] { background: #ffcf00; outline: 2px solid #ff8500; }
 .record-tag { font-weight: 600; }
 .record-tag:not(.record-error) { color: var(--md-sys-color-primary); }
 .record-line { display: flex; align-items: flex-start; }

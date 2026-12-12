@@ -68,9 +68,17 @@ function refresh(quiet = false) {
   void devices.load({ quiet })
 }
 
+const revision = ref(0)
+const deviceRevision = ref(0)
 useUpdates(() => props.trackingId
   ? { trackingId: props.trackingId, include: 'device' }
-  : { installationId: props.installationId, include: 'device' }, { device: () => refresh(true) })
+  : { installationId: chosen.value || props.installationId, include: 'device' }, {
+  logs() { revision.value++ },
+  device() {
+    deviceRevision.value++
+    refresh(true)
+  },
+})
 
 async function changeTracking() {
   if (saving.value) return
@@ -128,7 +136,8 @@ async function changeTracking() {
 
     <template v-if="items.length && selected">
       <m3e-tab-panel v-for="item in items" :key="item.installationId" :id="'device-' + item.installationId" :hidden="chosen !== item.installationId">
-        <DevicePage v-if="chosen === item.installationId" :device="item" />
+        <DevicePage v-if="chosen === item.installationId" :device="item"
+          :revision="revision" :device-revision="deviceRevision" />
       </m3e-tab-panel>
     </template>
 

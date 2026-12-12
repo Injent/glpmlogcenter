@@ -220,11 +220,15 @@ func testProjectDevices(t *testing.T, server *Server, first, second map[string]s
 	if policy.Mode != active {
 		t.Fatal("tracking not enabled")
 	}
+	httpServer := httptest.NewServer(server)
+	t.Cleanup(httpServer.Close)
+	stream := openTestStream(t, httpServer.URL+left+"/log-stream?trackingId="+card.ID, "logs")
 	now := time.Now().UTC()
 	entry := record{ID: "one", Sequence: 1, DeviceAt: now, InstallationID: a, Build: build,
 		Session: sessionInfo{ID: "session", Kind: "foreground", StartedAt: now.Add(-time.Minute)},
 		Type:    "log", Log: &logData{Level: "INFO", Tag: "Test", Message: "test"}}
 	app(first, "POST", "/"+a+"/uploads", map[string]any{"revision": policy.Revision, "device": map[string]string{"model": "test"}, "batch": batch{"upload", 1, []record{entry}}}, 200)
+	assertStreamUpdate(t, stream, "logs")
 	for _, prefix := range []string{right, "/v1/admin"} {
 		for _, path := range []string{"/tracking/" + card.ID, "/installations/" + a + "/records", "/log-stream?trackingId=" + card.ID} {
 			call(t, server, "GET", prefix+path, operatorKey, nil, 404)

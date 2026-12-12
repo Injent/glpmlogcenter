@@ -136,19 +136,47 @@ export function useUpdates(query, listeners) {
     if (!url) return
     let source
     let reconnect
+    let watchdog
+    const refresh = () => {
+      for (const listener of Object.values(listeners)) listener()
+    }
+
+    function retry() {
+      source.close()
+      clearTimeout(watchdog)
+      clearTimeout(reconnect)
+      refresh()
+      reconnect = setTimeout(connect, 3000)
+    }
+
+    function received() {
+      clearTimeout(watchdog)
+      // The server sends a heartbeat every 15 seconds, including on idle streams.
+      watchdog = setTimeout(retry, 35000)
+    }
 
     function connect() {
       source = new EventSource(url)
-      for (const [event, listener] of Object.entries(listeners)) source.addEventListener(event, listener)
-      source.onerror = () => {
-        if (source.readyState !== EventSource.CLOSED) return
-        for (const listener of Object.values(listeners)) listener()
-        reconnect = setTimeout(connect, 3000)
+      // Even if a proxy buffers the initial event, refresh and try again.
+      watchdog = setTimeout(retry, 8000)
+      source.addEventListener('heartbeat', received)
+      for (const [event, listener] of Object.entries(listeners)) {
+        source.addEventListener(event, () => {
+          received()
+          listener()
+        })
       }
+      source.onerror = retry
     }
 
+    function resume() {
+      if (!document.hidden) refresh()
+    }
     connect()
+    document.addEventListener('visibilitychange', resume)
     onCleanup(() => {
+      document.removeEventListener('visibilitychange', resume)
+      clearTimeout(watchdog)
       clearTimeout(reconnect)
       source.close()
     })

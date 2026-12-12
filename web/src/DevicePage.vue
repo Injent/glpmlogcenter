@@ -1,12 +1,16 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import RecordViewer from './RecordViewer.vue'
-import { allPages, api, useDeadlineRefresh, useLoader, useProjectPath, useUpdates } from './api'
+import { allPages, api, useDeadlineRefresh, useLoader, useProjectPath } from './api'
 import { pageLabel, pageSize, usePage } from './pagination'
 import { date, deviceDetails, deviceName, label, range, recentRange } from './format'
 
 const projectPath = useProjectPath()
-const props = defineProps({ device: { type: Object, required: true } })
+const props = defineProps({
+  device: { type: Object, required: true },
+  revision: Number,
+  deviceRevision: Number,
+})
 
 const tab = ref('logs')
 const hours = ref(1)
@@ -22,17 +26,11 @@ const sessionDetails = computed(() => {
   const withSnapshot = sessions.data.value.find(session => session.device)
   return deviceDetails({ ...withSnapshot?.device, ...props.device.device })
 })
-const revision = ref(0)
-useUpdates(() => ({ installationId: props.device.installationId, include: 'device' }), {
-  logs() {
-    revision.value++
-    void sessions.load({ quiet: true })
-  },
-  device() {
-    void commands.load({ quiet: true })
-    void detail.load({ quiet: true })
-    void audit.load({ quiet: true })
-  },
+watch(() => props.revision, () => { void sessions.load({ quiet: true }) })
+watch(() => props.deviceRevision, () => {
+  void commands.load({ quiet: true })
+  void detail.load({ quiet: true })
+  void audit.load({ quiet: true })
 })
 
 useDeadlineRefresh(() => commands.data.value.reduce((next, command) =>

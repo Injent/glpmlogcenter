@@ -8,6 +8,8 @@ location = /logs {
 location ^~ /logs/ {
     # No URI after the upstream address: preserve /logs/ for the private relay.
     proxy_pass http://APP_PRIVATE_IP;
+    # Deliver SSE notifications immediately, including through a second proxy.
+    proxy_buffering off;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_set_header Host $host;
