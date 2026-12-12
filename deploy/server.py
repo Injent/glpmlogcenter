@@ -188,6 +188,7 @@ def main():
     user = pwd.getpwnam(ACCOUNT)
     if os.getuid() != user.pw_uid:
         raise RuntimeError("Run only as glpm_workspace, never as root")
+    os.chdir(user.pw_dir)
     env = environment(user)
     state = Path(user.pw_dir) / ".local/share/glpm-logcenter"
     config = json.loads(CONFIG.read_text())

@@ -9,6 +9,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+WorkingDirectory=%h
 ExecStartPre=-/usr/bin/podman rm -f glpm-logcenter
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/glpm-logcenter.py serve
 ExecStop=/usr/bin/podman stop --time 20 glpm-logcenter

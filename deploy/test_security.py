@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import subprocess
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,30 @@ import server
 
 TARGET = server.IMAGE + "@sha256:" + "a" * 64
 PREVIOUS = server.IMAGE + "@sha256:" + "b" * 64
+
+
+class InstallerExecutionTests(unittest.TestCase):
+    def test_target_user_does_not_inherit_the_administrators_working_directory(self):
+        user = SimpleNamespace(pw_name="glpm_workspace", pw_dir="/home/glpm_workspace")
+        result = subprocess.CompletedProcess([], 0, stdout="ok", stderr="")
+        with patch.object(install.subprocess, "run", return_value=result) as process:
+            self.assertEqual("ok", install.as_user(user, ["/usr/bin/podman", "info"], {"PATH": "/usr/bin:/bin"}))
+        args, kwargs = process.call_args
+        self.assertEqual("/usr/sbin/runuser", args[0][0])
+        self.assertEqual(user.pw_dir, kwargs["cwd"])
+
+    def test_failed_step_shows_the_command_and_error_but_masks_credentials(self):
+        password = "secret-database-password"
+        token = "secret-operator-token"
+        result = subprocess.CompletedProcess([], 125, stdout="", stderr=f"cannot chdir; {password}; {token}; postgresql://user:other-password@localhost/db")
+        with patch.object(install, "SECRET_VALUES", (password, token)), \
+             patch.object(install.subprocess, "run", return_value=result), self.assertRaises(RuntimeError) as caught:
+            install.run(["/usr/sbin/runuser", "-u", "glpm_workspace", "--", "/usr/bin/podman", "info"])
+        message = str(caught.exception)
+        self.assertIn("podman info", message)
+        self.assertIn("cannot chdir", message)
+        for secret in (password, token, "other-password"):
+            self.assertNotIn(secret, message)
 
 
 class CommandBoundaryTests(unittest.TestCase):

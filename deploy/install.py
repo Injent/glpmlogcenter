@@ -19,14 +19,29 @@ KEYS = Path("/etc/ssh/authorized_keys/glpm_workspace")
 ROOT_CONFIG = Path("/etc/glpm-logcenter")
 HELPER = Path("/usr/local/libexec/glpm-logcenter.py")
 UNIT = Path("/etc/systemd/user/glpm-logcenter.service")
+SECRET_VALUES = ()
+
+
+def redact(value):
+    for secret in SECRET_VALUES:
+        value = value.replace(secret, "<redacted>")
+    return re.sub(r"(postgres(?:ql)?://[^:\s]+:)[^@\s]+@", r"\1<redacted>@", value)
 
 
 def run(args, **kwargs):
     result = subprocess.run(args, text=True, capture_output=True, **kwargs)
     if result.returncode:
-        # Never include child output: payload and connection strings are secret.
-        raise RuntimeError(f"{args[0]} failed (exit {result.returncode})")
+        details = redact((result.stderr or result.stdout).strip())[-2000:]
+        command = redact(" ".join(str(arg) for arg in args))
+        raise RuntimeError(f"{command} failed (exit {result.returncode})" + (": " + details if details else ""))
     return result.stdout.strip()
+
+
+def as_user(user, command, env, timeout=60):
+    # Podman re-execs inside a user namespace and must be able to enter cwd.
+    # runuser alone inherits the administrator's inaccessible working directory.
+    return run(["/usr/sbin/runuser", "-u", user.pw_name, "--", *command],
+               env=env, cwd=user.pw_dir, timeout=timeout)
 
 
 def options(context):
@@ -49,10 +64,13 @@ def updated_ssh(old_ssh):
 
 
 def install(payload_path):
+    global SECRET_VALUES
     if os.geteuid() != 0:
         raise RuntimeError("Run this installer with sudo")
     os.umask(0o077)
     payload = json.loads(payload_path.read_text())
+    SECRET_VALUES = tuple(payload[field] for field in ("databasePassword", "appSigningKey", "operatorToken", "ciToken")
+                          if isinstance(payload.get(field), str) and payload[field])
     for field in ("databasePassword", "appSigningKey", "operatorToken", "ciToken"):
         if not re.fullmatch(r"[A-Za-z0-9_-]{40,100}", payload[field]):
             raise ValueError(f"Invalid {field}")
@@ -80,16 +98,16 @@ def install(payload_path):
     database_url = ("postgresql://glpm_workspace:" + quote(payload["databasePassword"], safe="")
                     + "@localhost/glpm_workspace?host=/var/run/postgresql&sslmode=disable")
     test_env = dict(os.environ, PGPASSWORD=payload["databasePassword"], PGCONNECT_TIMEOUT="5")
-    if run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT,
-            "-d", ACCOUNT, "-c", "SELECT current_database() || ':' || current_user"], env=test_env) != ACCOUNT + ":" + ACCOUNT:
+    psql = ["/usr/bin/psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT]
+    if as_user(user, psql + ["-d", ACCOUNT, "-c", "SELECT current_database() || ':' || current_user"], test_env) != ACCOUNT + ":" + ACCOUNT:
         raise RuntimeError("The isolated PostgreSQL database is not accessible")
-    psql = ["/usr/sbin/runuser", "-u", ACCOUNT, "--", "psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT]
-    privileged = run(psql + ["-d", ACCOUNT, "-c", "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user"], env=test_env)
-    memberships = run(psql + ["-d", ACCOUNT, "-c", "SELECT count(*) FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=current_user)"], env=test_env)
+    privileged = as_user(user, psql + ["-d", ACCOUNT, "-c", "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user"], test_env)
+    memberships = as_user(user, psql + ["-d", ACCOUNT, "-c", "SELECT count(*) FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=current_user)"], test_env)
     if privileged != "f" or memberships != "0":
         raise RuntimeError("The database role has unexpected elevated privileges")
     for forbidden in ("glpm", "postgres", "template1"):
-        result = subprocess.run(psql + ["-d", forbidden, "-c", "SELECT 1"], env=test_env, text=True, capture_output=True)
+        result = subprocess.run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", *psql, "-d", forbidden, "-c", "SELECT 1"],
+                                cwd=user.pw_dir, env=test_env, text=True, capture_output=True)
         if result.returncode == 0 or "pg_hba.conf rejects connection" not in result.stderr:
             raise RuntimeError("PostgreSQL must explicitly reject this role from database " + forbidden)
     # Do not change HBA, grants, application files, or the main PostgreSQL role.
@@ -157,14 +175,14 @@ def install(payload_path):
         run(["systemctl", "start", f"user@{user.pw_uid}.service"])
         # A hard limit for the shared account includes builds, pulls, and app processes.
         run(["systemctl", "set-property", f"user-{user.pw_uid}.slice", "MemoryMax=1536M", "CPUQuota=100%", "TasksMax=512"])
-        run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "systemctl", "--user", "daemon-reload"], env=user_env)
-        run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "systemctl", "--user", "enable", "glpm-logcenter.service"], env=user_env)
-        info = json.loads(run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "podman", "info", "--format", "json"], env=user_env, timeout=30))
+        as_user(user, ["/usr/bin/systemctl", "--user", "daemon-reload"], user_env)
+        as_user(user, ["/usr/bin/systemctl", "--user", "enable", "glpm-logcenter.service"], user_env)
+        info = json.loads(as_user(user, ["/usr/bin/podman", "info", "--format", "json"], user_env, timeout=30))
         if not info["host"]["security"]["rootless"]:
             raise RuntimeError("Podman is not rootless")
         # Verify the actual runtime identity can read root-owned configuration and helper.
-        status = json.loads(run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "/usr/bin/python3", "-I", str(HELPER), "ssh"],
-                                env=dict(user_env, SSH_ORIGINAL_COMMAND="status"), timeout=10))
+        status = json.loads(as_user(user, ["/usr/bin/python3", "-I", str(HELPER), "ssh"],
+                                   dict(user_env, SSH_ORIGINAL_COMMAND="status"), timeout=10))
         if status["image"] is not None:
             raise RuntimeError("Unexpected existing deployment state")
         run(["systemctl", "reload", "ssh"])
