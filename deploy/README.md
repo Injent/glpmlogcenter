@@ -104,6 +104,13 @@ HTTP опубликован только на `127.0.0.1:8080`. Для дост�
 **с сохранением префикса**; доступ к нему ограничьте адресом шлюза.
 Не открывайте порт приложения 8080 в Интернет.
 
+Для этой схемы используйте [`nginx-logs-origin.conf.example`](nginx-logs-origin.conf.example)
+на сервере приложения и [`nginx-logs-gateway.conf.example`](nginx-logs-gateway.conf.example)
+в существующем HTTPS-блоке шлюза. Замените `GATEWAY_PRIVATE_IP` и `APP_PRIVATE_IP`
+фактическими приватными адресами. Файл `nginx-logs.conf` установите на сервере
+приложения как `/etc/nginx/snippets/glpm-logcenter-locations.conf`.
+Шлюз выбирает закрытый виртуальный хост заголовком `Host: glpm-logcenter.internal`.
+
 После резервной копии и изменения конфигурации выполните `sudo nginx -t`
 и только при успешной проверке — `sudo systemctl reload nginx`.
 Проверьте `/logs` (перенаправление), `/logs/` (консоль), все JS/CSS из HTML,
