@@ -2,19 +2,64 @@ name: Deploy LogCenter
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: logcenter-deploy-${{ github.ref }}
+  group: logcenter-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: logcenter_test
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: logcenter_test
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U logcenter_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Test SQLite, PostgreSQL, and deployment restrictions
+        env:
+          TEST_DATABASE_URL: postgres://logcenter_test:local-ci-only@127.0.0.1:5432/logcenter_test?sslmode=disable
+        run: |
+          go test ./...
+          go vet ./...
+          python3 -m unittest discover -s deploy -p 'test_*.py' -v
+      - name: Build console
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
   publish:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: verify
+    if: github.repository == 'Injent/glpmlogcenter' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
       packages: write
     outputs:
       image: ${{ steps.publish.outputs.image }}
@@ -22,6 +67,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Require protected main and production environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/check_policy.py
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
@@ -32,79 +81,55 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/injent/glpmlogcenter"
           metadata="$RUNNER_TEMP/logcenter-build.json"
           printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --tag "$image:$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --metadata-file "$metadata" .
           digest=$(jq -er '."containerimage.digest"' "$metadata")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'image=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: publish
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
       packages: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Deploy over SSH
+      # No checkout and no repository-provided shell script in this job.
+      - name: Deploy exact image through the restricted SSH key
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          APP_SIGNING_KEY: ${{ secrets.APP_SIGNING_KEY }}
-          OPERATOR_KEYS: ${{ secrets.OPERATOR_KEYS }}
-          CI_KEYS: ${{ secrets.CI_KEYS }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          APP_TOKEN_ISSUER: ${{ vars.APP_TOKEN_ISSUER || 'glpm' }}
-          LOGCENTER_PORT: ${{ vars.LOGCENTER_PORT || '8080' }}
           LOGCENTER_IMAGE: ${{ needs.publish.outputs.image }}
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${DEPLOY_HOST:?Set DEPLOY_HOST}" "${DEPLOY_USER:?Set DEPLOY_USER}"
-          : "${DEPLOY_SSH_KEY:?Set DEPLOY_SSH_KEY}" "${DEPLOY_KNOWN_HOSTS:?Set DEPLOY_KNOWN_HOSTS}"
-          : "${APP_SIGNING_KEY:?Set APP_SIGNING_KEY}" "${OPERATOR_KEYS:?Set OPERATOR_KEYS}" "${CI_KEYS:?Set CI_KEYS}"
-          : "${LOGCENTER_IMAGE:?Missing published image}"
-
+          : "${DEPLOY_HOST:?Set production variable DEPLOY_HOST}"
+          : "${DEPLOY_USER:?Set production variable DEPLOY_USER}"
+          : "${DEPLOY_PORT:?Set production variable DEPLOY_PORT}"
+          : "${DEPLOY_SSH_KEY:?Set production secret DEPLOY_SSH_KEY}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set production secret DEPLOY_KNOWN_HOSTS}"
+          [[ "$DEPLOY_USER" == glpm_workspace ]]
+          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]]
+          [[ "$LOGCENTER_IMAGE" =~ ^ghcr\.io/injent/glpmlogcenter@sha256:[0-9a-f]{64}$ ]]
           umask 077
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/logcenter-ssh.XXXXXX")
           trap 'rm -rf -- "$ssh_dir"' EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-
-          {
-            printf 'set -euo pipefail\numask 077\n'
-            for name in APP_SIGNING_KEY OPERATOR_KEYS CI_KEYS DATABASE_URL APP_TOKEN_ISSUER LOGCENTER_PORT LOGCENTER_IMAGE; do
-              printf 'export %s=%q\n' "$name" "${!name}"
-            done
-            printf 'registry_user=%q\nregistry_token=%q\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN"
-            cat <<'REMOTE'
-          deploy_dir=$(mktemp -d)
-          trap 'rm -rf -- "$deploy_dir"' EXIT
-          cat > "$deploy_dir/compose.yaml" <<'COMPOSE_FILE'
-          REMOTE
-            cat compose.yaml
-            printf '\nCOMPOSE_FILE\n'
-            cat <<'REMOTE'
-          mkdir "$deploy_dir/registry"
-          registry_auth=$(printf '%s:%s' "$registry_user" "$registry_token" | base64 | tr -d '\n')
-          printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$registry_auth" > "$deploy_dir/registry/config.json"
-          unset registry_token registry_auth
-          docker --config "$deploy_dir/registry" pull "$LOGCENTER_IMAGE"
-          docker compose --project-name logcenter --env-file /dev/null --file "$deploy_dir/compose.yaml" \
-            up --detach --pull never --wait --wait-timeout 90
-          REMOTE
-          } | ssh -T -i "$ssh_dir/key" -l "$DEPLOY_USER" -p "$DEPLOY_PORT" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-            -o ConnectTimeout=15 -o ServerAliveInterval=15 \
-            -- "$DEPLOY_HOST" 'bash -s'
+          python3 -c 'import json,os; print(json.dumps({"username":os.environ["GITHUB_ACTOR"],"token":os.environ["REGISTRY_TOKEN"]}))' |
+            ssh -T -i "$ssh_dir/key" -l "$DEPLOY_USER" -p "$DEPLOY_PORT" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o HostKeyAlgorithms=ssh-ed25519 -o ClearAllForwardings=yes -o ForwardAgent=no \
+              -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+              -- "$DEPLOY_HOST" "deploy $LOGCENTER_IMAGE"

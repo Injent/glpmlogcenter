@@ -1,0 +1,22 @@
+[Unit]
+Description=GLPM LogCenter (rootless)
+After=network-online.target
+Wants=network-online.target
+ConditionUser=glpm_workspace
+ConditionPathExists=%h/.local/share/glpm-logcenter/current.json
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/podman rm -f glpm-logcenter
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/glpm-logcenter.py serve
+ExecStop=/usr/bin/podman stop --time 20 glpm-logcenter
+ExecStopPost=-/usr/bin/podman rm -f glpm-logcenter
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+Delegate=yes
+
+[Install]
+WantedBy=default.target

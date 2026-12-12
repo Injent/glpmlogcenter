@@ -42,31 +42,17 @@ export CI_KEYS="$(printf '{"local-ci":"%s"}' "$(openssl rand -hex 32)")"
 
 ## Автодеплой через GitHub Actions
 
-После push в основную ветку [workflow](.github/workflows/deploy.yml) собирает образ для Linux `amd64` и `arm64`, публикует его в GitHub Container Registry и запускает эту версию на сервере по SSH. Деплой также можно запустить вручную из вкладки **Actions** для основной ветки. Задача завершается успешно, когда приложение отвечает на `/healthz`.
+[Инструкция по безопасному деплою](deploy/README.md) описывает окружение `production`,
+защиту `main` и однократную установку на сервере. Используется существующий
+`glpm_workspace` с отдельными ограниченными ключами для БД и обновления приложения.
+Rootless Podman запускает только образ LogCenter по SHA256; произвольная SSH-оболочка
+и rootful Docker не нужны. Пароль БД и ключи приложения остаются на сервере.
 
-1. Установите на сервер Docker Engine с плагином Docker Compose, который поддерживает `up --wait`. Пользователь деплоя должен иметь право запускать Docker без `sudo`. Добавьте публичный SSH-ключ в его `~/.ssh/authorized_keys` и обеспечьте доступ к SSH с GitHub-hosted runner.
-2. В репозитории GitHub откройте **Settings → Secrets and variables → Actions** и добавьте следующие **Secrets** и **Variables**.
-3. Отправьте файлы деплоя в основную ветку. Результат первого запуска появится во вкладке **Actions**.
+Тесты SQLite/PostgreSQL, проверки ограничений деплоя и сборка консоли проходят перед
+публикацией. После слияния в защищённую `main` workflow публикует образ в GHCR и
+обновляет сервис. Неудачный запуск возвращает предыдущий образ.
 
-| Тип | Имя | Значение |
-|---|---|---|
-| Secret | `DEPLOY_SSH_KEY` | Приватный ключ пользователя деплоя без парольной фразы. |
-| Secret | `DEPLOY_KNOWN_HOSTS` | Строка `known_hosts` для адреса и порта сервера. Сверьте отпечаток ключа с отпечатком на сервере. Для нестандартного порта используется форма `[host]:port`. |
-| Secret | `APP_SIGNING_KEY` | Ключ, которым сервер авторизации GLPM подписывает токены приложения. |
-| Secret | `OPERATOR_KEYS` | JSON-объект вида `{"operator":"<токен оператора>"}`. |
-| Secret | `CI_KEYS` | JSON-объект вида `{"ci":"<токен CI>"}`. |
-| Secret | `DATABASE_URL` | Необязательный DSN доступного из контейнера PostgreSQL. При пустом значении включается SQLite. |
-| Variable | `DEPLOY_HOST` | IP-адрес или имя сервера. |
-| Variable | `DEPLOY_USER` | Имя пользователя SSH. |
-| Variable | `DEPLOY_PORT` | Порт SSH, по умолчанию `22`. |
-| Variable | `LOGCENTER_PORT` | Локальный порт HTTP на сервере, по умолчанию `8080`. |
-| Variable | `APP_TOKEN_ISSUER` | Ожидаемый `iss` токена приложения, по умолчанию `glpm`. |
-
-Workflow берёт секреты приложения из GitHub Actions, передаёт их по SSH и задаёт как переменные окружения контейнера. Для публикации и скачивания образа используется `GITHUB_TOKEN`. Если пакет GHCR уже существует, проверьте доступ репозитория в **Package settings → Manage Actions access**. [Документация GitHub Packages](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions)
-
-На сервере Compose привязывает HTTP к `127.0.0.1`. Для доступа извне направьте HTTPS-прокси на `127.0.0.1:8080` или на порт из `LOGCENTER_PORT`. SQLite хранится в томе `logcenter_data` и сохраняется при обновлении контейнера. Сборка включает Go-сервис и Vue-консоль. Для восстановления стеков настройте R8 Retrace отдельно.
-
-Для локальной проверки задайте секреты из раздела «Запуск», соберите образ и запустите Compose.
+Для локальной проверки по-прежнему можно использовать Compose:
 
 ```sh
 docker build -t logcenter:local .
