@@ -1,0 +1,15 @@
+# A private relay when the public HTTPS gateway is in another OS/network
+# namespace. Replace GATEWAY_PRIVATE_IP before installing in conf.d/.
+server {
+    listen 80;
+    server_name glpm-logcenter.internal glpm.rcfh.ru;
+    allow 127.0.0.1;
+    allow GATEWAY_PRIVATE_IP;
+    deny all;
+
+    include /etc/nginx/snippets/glpm-logcenter-locations.conf;
+
+    location / {
+        return 404;
+    }
+}

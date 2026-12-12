@@ -7,7 +7,7 @@ const { data: keys, busy, error, load } = useLoader(() => props.projectId,
   (id, signal) => api('/projects/' + encodeURIComponent(id) + '/keys', { signal }))
 const copyStatus = ref('')
 const copyError = ref('')
-const serviceUrl = location.origin
+const serviceUrl = document.baseURI.replace(/\/$/, '')
 
 const fields = computed(() => [
   { label: 'Адрес сервиса', value: serviceUrl },

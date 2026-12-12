@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { allPages, operator, restoreSession, signIn, signOut, useLoader } from './api'
 import ProjectMenu from './ProjectMenu.vue'
 
+const logoUrl = new URL('rcfh_logo64.webp', document.baseURI).href
 const route = useRoute()
 const router = useRouter()
 const narrowScreen = window.matchMedia('(max-width: 48rem)')
@@ -128,7 +129,7 @@ async function submit() {
       <m3e-card variant="filled" class="auth">
         <form slot="content" class="stack" @submit.prevent="submit">
           <h1 class="service-brand">
-            <img src="/rcfh_logo64.webp" alt="" width="24" height="24">
+            <img :src="logoUrl" alt="" width="24" height="24">
             Log-центр
           </h1>
           <m3e-form-field>
@@ -158,7 +159,7 @@ async function submit() {
             <m3e-icon name="menu" variant="rounded" aria-hidden="true" />
           </m3e-icon-button>
           <span class="service-brand">
-            <img src="/rcfh_logo64.webp" alt="" width="24" height="24">
+            <img :src="logoUrl" alt="" width="24" height="24">
             <span class="workspace-service-name">Log-центр</span>
           </span>
         </div>

@@ -1,5 +1,7 @@
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 
+const adminUrl = new URL('v1/admin', document.baseURI).href
+
 const errors = {
   unauthorized: 'Токен недействителен или доступ отозван.',
   collection_disabled: 'Включите диагностику перед запросом выгрузки.',
@@ -46,7 +48,7 @@ export async function api(path, { query, method = 'GET', body, signal, credentia
   const headers = {}
   if (credential) headers.Authorization = 'Bearer ' + credential
   if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const response = await fetch('/v1/admin' + endpoint(path, query), {
+  const response = await fetch(adminUrl + endpoint(path, query), {
     method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body),
   })
   if (!response.ok) {
@@ -122,7 +124,7 @@ export function useLoader(key, fetchValue, initial = null) {
 export function useUpdates(query, listeners) {
   watch(() => {
     const stream = query()
-    return stream && '/v1/admin' + endpoint('/log-stream', stream)
+    return stream && adminUrl + endpoint('/log-stream', stream)
   }, (url, _, onCleanup) => {
     if (!url) return
     let source
