@@ -2,7 +2,39 @@
 import { computed, ref } from 'vue'
 import { api, useLoader } from './api'
 
-const props = defineProps({ projectId: { type: String, required: true } })
+const props = defineProps({
+  projectId: { type: String, required: true },
+  projectName: { type: String, required: true },
+})
+const emit = defineEmits(['deleted'])
+const confirming = ref(false)
+const confirmation = ref('')
+const deleting = ref(false)
+const deleteError = ref('')
+
+function openDelete() {
+  confirmation.value = ''
+  deleteError.value = ''
+  confirming.value = true
+}
+
+async function deleteProject() {
+  if (deleting.value || confirmation.value !== props.projectName) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await api('/projects/' + encodeURIComponent(props.projectId), {
+      method: 'DELETE', body: { name: confirmation.value },
+    })
+    confirming.value = false
+    emit('deleted')
+  } catch (reason) {
+    deleteError.value = reason.message
+  } finally {
+    deleting.value = false
+  }
+}
+
 const { data: keys, busy, error, load } = useLoader(() => props.projectId,
   (id, signal) => api('/projects/' + encodeURIComponent(id) + '/keys', { signal }))
 const copyStatus = ref('')
@@ -57,5 +89,32 @@ async function copy(field) {
         <p v-if="copyStatus" class="muted" role="status">{{ copyStatus }}</p>
       </div>
     </m3e-card>
+    <m3e-card variant="outlined">
+      <div slot="content" class="stack">
+        <h2>Удаление проекта</h2>
+        <p>Все ключи, сборки, устройства, настройки отслеживания и логи проекта будут удалены без возможности восстановления.</p>
+        <div class="row">
+          <m3e-button variant="outlined" class="delete-project" @click="openDelete">Удалить проект</m3e-button>
+        </div>
+      </div>
+    </m3e-card>
+    <m3e-dialog :open.prop="confirming" dismissible :disable-close="deleting" close-label="Закрыть" class="app-dialog"
+      @closed="confirming = false">
+      <span slot="header">Удалить проект и все его данные?</span>
+      <m3e-icon slot="close-icon" name="close" variant="rounded" />
+      <form class="stack project-form" @submit.prevent="deleteProject">
+        <m3e-form-field>
+          <label slot="label" for="confirm-name">Название проекта</label>
+          <input id="confirm-name" v-model="confirmation" required autocomplete="off" autofocus aria-describedby="confirm-hint">
+          <span id="confirm-hint" slot="hint" class="break-text">Введите «{{ projectName }}»</span>
+        </m3e-form-field>
+        <m3e-callout v-if="deleteError" variant="error" role="alert">{{ deleteError }}</m3e-callout>
+        <div class="row">
+          <m3e-button type="button" :disabled="deleting" @click="confirming = false">Отмена</m3e-button>
+          <m3e-button type="submit" variant="filled" class="delete-project"
+            :disabled="deleting || confirmation !== projectName">Удалить проект</m3e-button>
+        </div>
+      </form>
+    </m3e-dialog>
   </section>
 </template>

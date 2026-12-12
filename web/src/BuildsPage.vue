@@ -5,18 +5,11 @@ import { allPages, useLoader } from './api'
 import { date, label } from './format'
 import { pageLabel, pageSize, usePage } from './pagination'
 
-const props = defineProps({ projectId: String, mainProjectId: String })
+const props = defineProps({ projectId: { type: String, required: true } })
 const search = ref('')
 const selected = ref(null)
-const { data, busy, error, load } = useLoader(() => props.projectId || props.mainProjectId || 'glpm', async (_, signal) => {
-  const request = allPages('/builds', { query: { projectId: props.projectId }, signal })
-  if (!props.mainProjectId) return request
-  const [legacy, project] = await Promise.all([
-    request,
-    allPages('/builds', { query: { projectId: props.mainProjectId }, signal }),
-  ])
-  return [...new Map([...legacy, ...project].map(item => [item.applicationId + ':' + item.buildId, item])).values()]
-}, [])
+const { data, busy, error, load } = useLoader(() => props.projectId,
+  (projectId, signal) => allPages('/builds', { query: { projectId }, signal }), [])
 const filtered = computed(() => {
   const value = search.value.trim().toLowerCase()
   return data.value.filter(item => [item.buildId, item.versionCode, item.versionName, item.applicationId]

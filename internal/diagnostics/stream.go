@@ -12,7 +12,8 @@ type logTopic struct {
 	id   string
 }
 
-var trackingListTopic = logTopic{kind: "tracking-list"}
+func trackingListTopic(project string) logTopic { return logTopic{"tracking-list", project} }
+func scopedUser(project, user string) string    { return project + "/" + user }
 
 type logEvents struct {
 	mu          sync.Mutex
@@ -90,23 +91,26 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, _ principal)
 		if query.Get("tracking") != "all" || topic.kind != "" {
 			return fail(400, "invalid_stream", "select exactly one log or tracking stream")
 		}
-		topic = trackingListTopic
+		topic = trackingListTopic(r.PathValue("projectId"))
 	}
 	update := "event: logs\ndata: changed\n\n"
 	switch topic.kind {
-	case trackingListTopic.kind:
+	case "tracking-list":
 		update = "event: tracking\ndata: changed\n\n"
 	case "installation":
-		if err := ensureInstallation(ctx, q, topic.id); err != nil {
+		if err := ensureDeviceScope(ctx, q, r.PathValue("projectId"), topic.id); err != nil {
 			return err
 		}
 	case "tracking":
-		user, err := trackingUser(ctx, q, topic.id)
+		user, err := trackingUser(ctx, q, r.PathValue("projectId"), topic.id)
 		if err != nil {
 			return err
 		}
-		topic = logTopic{"user", user}
+		topic = logTopic{"user", scopedUser(r.PathValue("projectId"), user)}
 	case "project":
+		if project := r.PathValue("projectId"); project != "" && project != topic.id {
+			return fail(404, "not_found", "project was not found")
+		}
 		var found string
 		if err := q.row(ctx, "SELECT id FROM projects WHERE id = ?", topic.id).Scan(&found); err != nil {
 			return notFound(err, "project")

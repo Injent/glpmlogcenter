@@ -125,14 +125,14 @@ func (s *Server) RunRetrace(ctx context.Context, retracer Retracer) {
 
 func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, error) {
 	q := s.store.read()
-	var installationID, userID, recordID, content string
+	var installationID, projectID, userID, recordID, content string
 	var mapping []byte
-	err := q.row(ctx, `SELECT r.installation_id, i.user_id, r.id, r.content, b.mapping
+	err := q.row(ctx, `SELECT r.installation_id, COALESCE(i.project_id,''),i.user_id, r.id, r.content, b.mapping
 		FROM records r JOIN builds b ON r.application_id = b.application_id AND r.build_id = b.build_id
 		JOIN installations i ON i.id = r.installation_id
 		WHERE (r.retrace_status = 'pending' AND b.mapping_sha IS NULL)
 			OR (? AND r.retrace_status IN ('pending', 'mapping_missing') AND b.mapping_sha IS NOT NULL)
-		ORDER BY r.received_at, r.installation_id, r.seq LIMIT 1`, retracer.configured()).Scan(&installationID, &userID, &recordID, &content, &mapping)
+		ORDER BY r.received_at, r.installation_id, r.seq LIMIT 1`, retracer.configured()).Scan(&installationID, &projectID, &userID, &recordID, &content, &mapping)
 	if absent(err) {
 		return false, nil
 	}
@@ -145,7 +145,7 @@ func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, erro
 			AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.application_id = records.application_id
 				AND b.build_id = records.build_id AND b.mapping_sha IS NOT NULL)`, installationID, recordID)
 		if err == nil {
-			s.events.publish(logTopic{"installation", installationID}, logTopic{"user", userID})
+			s.events.publish(logTopic{"installation", installationID}, logTopic{"user", scopedUser(projectID, userID)})
 		}
 		return true, err
 	}
@@ -167,7 +167,7 @@ func (s *Server) retraceNext(ctx context.Context, retracer Retracer) (bool, erro
 		WHERE installation_id = ? AND id = ? AND retrace_status IN ('pending', 'mapping_missing')`,
 		status, stack, reason, installationID, recordID)
 	if err == nil {
-		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", userID})
+		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", scopedUser(projectID, userID)})
 	}
 	return true, err
 }

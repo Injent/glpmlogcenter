@@ -54,17 +54,11 @@ func OpenStore(ctx context.Context, databaseURL, sqlitePath string) (*Store, err
 	}
 	s := &Store{db: db, postgres: postgres}
 	err = s.write(ctx, "schema", func(q querySet) error {
-		ddl := schema
-		if postgres {
-			ddl = strings.ReplaceAll(ddl, " BLOB", " BYTEA")
+		if err := createTables(ctx, q); err != nil {
+			return err
 		}
-		for _, statement := range strings.Split(ddl, ";") {
-			if strings.TrimSpace(statement) == "" {
-				continue
-			}
-			if _, err := q.exec(ctx, statement); err != nil {
-				return err
-			}
+		if err := migrateTracking(ctx, q); err != nil {
+			return err
 		}
 		_, err := q.exec(ctx, `UPDATE tracked_users SET expires_at = 0 WHERE stopped_at IS NULL AND expires_at > ?`, time.Now().UnixNano())
 		return err
@@ -134,4 +128,20 @@ func (q querySet) row(ctx context.Context, statement string, args ...any) *sql.R
 
 type scanner interface {
 	Scan(...any) error
+}
+
+func createTables(ctx context.Context, q querySet) error {
+	ddl := schema
+	if q.postgres {
+		ddl = strings.ReplaceAll(ddl, " BLOB", " BYTEA")
+	}
+	for _, statement := range strings.Split(ddl, ";") {
+		if strings.TrimSpace(statement) == "" {
+			continue
+		}
+		if _, err := q.exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }

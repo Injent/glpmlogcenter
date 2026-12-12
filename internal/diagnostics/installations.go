@@ -81,18 +81,18 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, p principal) e
 	var installationID string
 	var created bool
 	initial := policy{Mode: localOnly, Revision: 1, Level: "INFO", BufferBytes: 8 * 1024 * 1024, RetentionSeconds: 7 * 86400}
-	err := s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
+	err := s.store.write(ctx, userLock(scopedUser(p.ProjectID, p.Subject)), func(q querySet) error {
 		if err := ensureBuild(ctx, q, input.Build, s.now()); err != nil {
 			return err
 		}
 		now := s.now().UnixNano()
 		newID := id()
 		err := q.row(ctx, `INSERT INTO installations
-			(id, user_id, device_id, application_id, build_id, device, last_contact, mode, revision, level, buffer_bytes, retention_seconds)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			(id, project_id, user_id, device_id, application_id, build_id, device, last_contact, mode, revision, level, buffer_bytes, retention_seconds)
+			VALUES (?, NULLIF(?,''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (user_id, device_id, application_id) DO UPDATE SET build_id = excluded.build_id,
 			device = excluded.device, last_contact = excluded.last_contact RETURNING id`,
-			newID, p.Subject, p.DeviceID, input.Build.ApplicationID, input.Build.BuildID, encode(input.Device), now,
+			newID, p.ProjectID, p.Subject, p.DeviceID, input.Build.ApplicationID, input.Build.BuildID, encode(input.Device), now,
 			initial.Mode, initial.Revision, initial.Level, initial.BufferBytes, initial.RetentionSeconds).Scan(&installationID)
 		created = installationID == newID
 		if err == nil && created {
@@ -103,8 +103,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, p principal) e
 	if err != nil {
 		return err
 	}
-	s.notifyTrackingList(ctx, p.Subject)
-	s.events.publishDevice(p.Subject, installationID)
+	s.notifyTrackingList(ctx, p.ProjectID, p.Subject)
+	s.events.publishDevice(scopedUser(p.ProjectID, p.Subject), installationID)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -140,7 +140,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, p principal) er
 	}
 	ctx, installationID := r.Context(), r.PathValue("id")
 	response := controlResponse{Commands: []command{}, PollAfterSeconds: 900}
-	err = s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
+	err = s.store.write(ctx, userLock(scopedUser(p.ProjectID, p.Subject)), func(q querySet) error {
 		i, err := appInstallation(ctx, q, installationID, p)
 		if err != nil {
 			return err
@@ -225,8 +225,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, p principal) er
 	if err != nil {
 		return err
 	}
-	s.notifyTrackingList(ctx, p.Subject)
-	s.events.publishDevice(p.Subject, installationID)
+	s.notifyTrackingList(ctx, p.ProjectID, p.Subject)
+	s.events.publishDevice(scopedUser(p.ProjectID, p.Subject), installationID)
 	return writeJSON(w, 200, response)
 }
 
@@ -285,7 +285,7 @@ func (s *Server) findInstallations(w http.ResponseWriter, r *http.Request, _ pri
 
 func installationPage(w http.ResponseWriter, r *http.Request, q querySet, userID string, now time.Time) error {
 	return scanPage(r.Context(), w, r, q, "SELECT "+installationColumns+
-		" WHERE i.user_id = ? ORDER BY i.last_contact DESC, i.id", []any{userID}, func(row scanner) (installation, error) {
+		" WHERE COALESCE(i.project_id,'')=? AND i.user_id = ? ORDER BY i.last_contact DESC, i.id", []any{r.PathValue("projectId"), userID}, func(row scanner) (installation, error) {
 		i, err := scanInstallation(row)
 		i.Policy.Mode = i.Policy.effective(now)
 		return i, err
@@ -325,7 +325,7 @@ func (s *Server) setPolicy(w http.ResponseWriter, r *http.Request, p principal) 
 		return err
 	}
 	var updated policy
-	err = s.store.write(ctx, userLock(userID), func(q querySet) error {
+	err = s.store.write(ctx, userLock(scopedUser(r.PathValue("projectId"), userID)), func(q querySet) error {
 		i, err := loadInstallation(ctx, q, installationID)
 		if err != nil {
 			return err
@@ -357,7 +357,7 @@ func (s *Server) setPolicy(w http.ResponseWriter, r *http.Request, p principal) 
 	if err != nil {
 		return err
 	}
-	s.events.publishDevice(userID, installationID)
+	s.events.publishDevice(scopedUser(r.PathValue("projectId"), userID), installationID)
 	return writeJSON(w, 200, updated)
 }
 

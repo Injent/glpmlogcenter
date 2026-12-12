@@ -79,7 +79,7 @@ func (s *Server) createCommand(w http.ResponseWriter, r *http.Request, p princip
 		return err
 	}
 	var value command
-	err = s.store.write(ctx, userLock(userID), func(q querySet) error {
+	err = s.store.write(ctx, userLock(scopedUser(r.PathValue("projectId"), userID)), func(q querySet) error {
 		i, err := loadInstallation(ctx, q, installationID)
 		if err != nil {
 			return err
@@ -111,7 +111,7 @@ func (s *Server) createCommand(w http.ResponseWriter, r *http.Request, p princip
 	if err != nil {
 		return err
 	}
-	s.events.publishDevice(userID, installationID)
+	s.events.publishDevice(scopedUser(r.PathValue("projectId"), userID), installationID)
 	return writeJSON(w, http.StatusCreated, value)
 }
 
@@ -187,7 +187,7 @@ func (s *Server) finishCommand(w http.ResponseWriter, r *http.Request, p princip
 	ctx, installationID, commandID := r.Context(), r.PathValue("id"), r.PathValue("commandId")
 	var c command
 	var changed bool
-	err := s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
+	err := s.store.write(ctx, userLock(scopedUser(p.ProjectID, p.Subject)), func(q querySet) error {
 		i, err := appInstallation(ctx, q, installationID, p)
 		if err != nil {
 			return err
@@ -234,8 +234,8 @@ func (s *Server) finishCommand(w http.ResponseWriter, r *http.Request, p princip
 		return err
 	}
 	if changed {
-		s.notifyTrackingList(ctx, p.Subject)
-		s.events.publishDevice(p.Subject, installationID)
+		s.notifyTrackingList(ctx, p.ProjectID, p.Subject)
+		s.events.publishDevice(scopedUser(p.ProjectID, p.Subject), installationID)
 	}
 	return writeJSON(w, 200, c)
 }

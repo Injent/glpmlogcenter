@@ -1,3 +1,4 @@
+import { useRoute } from 'vue-router'
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 
 const adminUrl = new URL('v1/admin', document.baseURI).href
@@ -11,6 +12,7 @@ const errors = {
   internal_error: 'Сервис не смог выполнить запрос.',
   queue_full: 'У установки уже 50 открытых запросов.',
   invalid_filter: 'Проверьте значения фильтров.',
+  project_name_mismatch: 'Название проекта не совпадает.',
   project_name_exists: 'Проект с таким названием уже есть.',
 }
 
@@ -121,10 +123,15 @@ export function useLoader(key, fetchValue, initial = null) {
   return { data, busy, error, load }
 }
 
+export function useProjectPath() {
+  return '/projects/' + encodeURIComponent(useRoute().params.projectId)
+}
+
 export function useUpdates(query, listeners) {
+  const projectPath = useProjectPath()
   watch(() => {
     const stream = query()
-    return stream && adminUrl + endpoint('/log-stream', stream)
+    return stream && adminUrl + endpoint(projectPath + '/log-stream', stream)
   }, (url, _, onCleanup) => {
     if (!url) return
     let source

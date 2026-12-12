@@ -27,15 +27,14 @@ base.href = document.baseURI
 const router = createRouter({
   history: createWebHistory(new URL(base.href).pathname),
   routes: [
-    { path: '/tracking', name: 'tracking', component: () => import('./TrackingPage.vue') },
-    { path: '/tracking/:trackingId', name: 'tracked-user', component: () => import('./UserPage.vue'), props: true },
-    { path: '/installations/:installationId', name: 'installation', component: () => import('./UserPage.vue'), props: true },
-    { path: '/builds', name: 'builds', component: () => import('./BuildsPage.vue') },
-    { path: '/settings', name: 'settings', component: () => import('./ProjectSettings.vue') },
-    { path: '/projects/:projectId', redirect: to => ({ name: 'project-builds', params: to.params }) },
-    { path: '/projects/:projectId/builds', name: 'project-builds', component: () => import('./BuildsPage.vue'), props: true },
-    { path: '/projects/:projectId/settings', name: 'project-settings', component: () => import('./ProjectSettings.vue'), props: true },
-    { path: '/:pathMatch(.*)*', redirect: '/tracking' },
+    { path: '/', name: 'projects', component: { render: () => null } },
+    { path: '/projects/:projectId/tracking', name: 'tracking', component: () => import('./TrackingPage.vue') },
+    { path: '/projects/:projectId/tracking/:trackingId', name: 'tracked-user', component: () => import('./UserPage.vue'), props: true },
+    { path: '/projects/:projectId/installations/:installationId', name: 'installation', component: () => import('./UserPage.vue'), props: true },
+    { path: '/projects/:projectId/builds', name: 'builds', component: () => import('./BuildsPage.vue'), props: true },
+    { path: '/projects/:projectId/settings', name: 'settings', component: () => import('./ProjectSettings.vue') },
+    { path: '/projects/:projectId', redirect: to => ({ name: 'tracking', params: to.params }) },
+    { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
 

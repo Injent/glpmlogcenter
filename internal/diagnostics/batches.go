@@ -51,7 +51,7 @@ func (s *Server) acceptBatch(w http.ResponseWriter, r *http.Request, p principal
 	}
 	var result receipt
 	var accepted bool
-	err = s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
+	err = s.store.write(ctx, userLock(scopedUser(p.ProjectID, p.Subject)), func(q querySet) error {
 		i, err := appInstallation(ctx, q, installationID, p)
 		if err != nil {
 			return err
@@ -112,9 +112,9 @@ func (s *Server) acceptBatch(w http.ResponseWriter, r *http.Request, p principal
 		return err
 	}
 	if accepted {
-		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", p.Subject})
-		s.events.publishDevice(p.Subject, installationID)
-		s.notifyTrackingList(ctx, p.Subject)
+		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", scopedUser(p.ProjectID, p.Subject)})
+		s.events.publishDevice(scopedUser(p.ProjectID, p.Subject), installationID)
+		s.notifyTrackingList(ctx, p.ProjectID, p.Subject)
 	}
 	return writeJSON(w, 200, result)
 }
@@ -271,7 +271,7 @@ func (s *Server) uploadLogs(w http.ResponseWriter, r *http.Request, p principal)
 	var conflict *controlResponse
 	var result receipt
 	var accepted bool
-	err := s.store.write(ctx, userLock(p.Subject), func(q querySet) error {
+	err := s.store.write(ctx, userLock(scopedUser(p.ProjectID, p.Subject)), func(q querySet) error {
 		i, err := appInstallation(ctx, q, installationID, p)
 		if err != nil {
 			return err
@@ -342,9 +342,9 @@ func (s *Server) uploadLogs(w http.ResponseWriter, r *http.Request, p principal)
 		return writeJSON(w, 409, map[string]any{"code": "policy_changed", "policy": conflict})
 	}
 	if accepted {
-		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", p.Subject})
+		s.events.publish(logTopic{"installation", installationID}, logTopic{"user", scopedUser(p.ProjectID, p.Subject)})
 	}
-	s.events.publishDevice(p.Subject, installationID)
-	s.notifyTrackingList(ctx, p.Subject)
+	s.events.publishDevice(scopedUser(p.ProjectID, p.Subject), installationID)
+	s.notifyTrackingList(ctx, p.ProjectID, p.Subject)
 	return writeJSON(w, 200, result)
 }

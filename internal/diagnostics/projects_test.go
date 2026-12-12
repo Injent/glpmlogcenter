@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,9 +129,18 @@ func testProjectLogs(t *testing.T, dsn string) {
 		projectBuilds.Items[0].WaitingStacks != 1 {
 		t.Fatalf("unexpected builds for project: %+v", projectBuilds)
 	}
+	phone["key"] = rotated.Key
+	testProjectDevices(t, server, phone, tablet, build)
+	call(t, server, "DELETE", phoneAdmin, operatorKey, map[string]string{"name": "телефон"}, 422)
+	call(t, server, "GET", phoneAdmin+"/keys", operatorKey, nil, 200)
 	call(t, server, "DELETE", phoneAdmin, phoneKeys.Mapping, nil, 401)
-	call(t, server, "DELETE", phoneAdmin, operatorKey, nil, 204)
+	call(t, server, "DELETE", phoneAdmin, operatorKey, map[string]string{"name": "Телефон"}, 204)
 	call(t, server, "GET", phoneAdmin+"/keys", operatorKey, nil, 404)
+	var cards page[trackingView]
+	readResponse(t, call(t, server, "GET", tabletAdmin+"/tracking", operatorKey, nil, 200), &cards)
+	if len(cards.Items) != 1 || cards.Items[0].Status != "tracking" || cards.Items[0].InstallationCount != 1 || cards.Items[0].RecordCount != 0 {
+		t.Fatal("second project tracking affected")
+	}
 	call(t, server, "POST", phoneURL, rotated.Key, body, 401)
 	uploadMappingAt(t, server, mappingPath(phone["id"]), build, mapping, phoneKeys.Mapping, 401)
 	uploadMappingAt(t, server, mappingPath(tablet["id"]), build, tabletMapping, tabletKeys.Mapping, 200)
@@ -169,5 +179,63 @@ func assertStreamUpdate(t *testing.T, stream *bufio.Reader, event string) {
 		if err != nil || line != expected {
 			t.Fatalf("expected %q, got %q (%v)", expected, line, err)
 		}
+	}
+}
+
+func testProjectDevices(t *testing.T, server *Server, first, second map[string]string, build buildMeta) {
+	t.Helper()
+	app := func(project map[string]string, method, path string, body any, code int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v1/installations"+path, strings.NewReader(encode(body)))
+		req.Header.Set("Authorization", "Bearer "+project["key"])
+		req.Header.Set("X-Project-Id", project["id"])
+		req.Header.Set("X-Device-Id", "same-device")
+		req.Header.Set("X-User-Id-Encoded", "same-user")
+		return execute(t, server, req, code)
+	}
+	register := func(project map[string]string) string {
+		var result map[string]string
+		readResponse(t, app(project, "POST", "", map[string]any{"device": map[string]string{"model": "test"}, "build": build}, 201), &result)
+		return result["installationId"]
+	}
+	a, b := register(first), register(second)
+	base := "/v1/admin/projects/"
+	left, right := base+first["id"], base+second["id"]
+	payload := map[string]string{"userId": "same-user"}
+	var card trackingView
+	readResponse(t, call(t, server, "POST", left+"/tracking", operatorKey, payload, 201), &card)
+	if card.InstallationCount != 1 {
+		t.Fatal("shared installations")
+	}
+	var policy policy
+	readResponse(t, app(second, "GET", "/"+b+"/control", nil, 200), &policy)
+	if policy.Mode == active {
+		t.Fatal("tracking enabled in wrong project")
+	}
+	readResponse(t, app(first, "GET", "/"+a+"/control", nil, 200), &policy)
+	if policy.Mode != active {
+		t.Fatal("tracking not enabled")
+	}
+	now := time.Now().UTC()
+	entry := record{ID: "one", Sequence: 1, DeviceAt: now, InstallationID: a, Build: build,
+		Session: sessionInfo{ID: "session", Kind: "foreground", StartedAt: now.Add(-time.Minute)},
+		Type:    "log", Log: &logData{Level: "INFO", Tag: "Test", Message: "test"}}
+	app(first, "POST", "/"+a+"/uploads", map[string]any{"revision": policy.Revision, "device": map[string]string{"model": "test"}, "batch": batch{"upload", 1, []record{entry}}}, 200)
+	for _, prefix := range []string{right, "/v1/admin"} {
+		for _, path := range []string{"/tracking/" + card.ID, "/installations/" + a + "/records", "/log-stream?trackingId=" + card.ID} {
+			call(t, server, "GET", prefix+path, operatorKey, nil, 404)
+		}
+		call(t, server, "POST", prefix+"/tracking/"+card.ID+"/stop", operatorKey, nil, 404)
+	}
+	var other trackingView
+	readResponse(t, call(t, server, "POST", right+"/tracking", operatorKey, payload, 201), &other)
+	if other.ID == card.ID || other.RecordCount != 0 {
+		t.Fatal("shared tracking")
+	}
+	app(second, "GET", "/"+b+"/control", nil, 200)
+	call(t, server, "POST", left+"/tracking/"+card.ID+"/stop", operatorKey, nil, 200)
+	readResponse(t, app(second, "GET", "/"+b+"/control", nil, 200), &policy)
+	if policy.Mode != active {
+		t.Fatal("tracking stopped in wrong project")
 	}
 }

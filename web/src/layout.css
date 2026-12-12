@@ -135,7 +135,8 @@ m3e-button.danger { --m3e-button-unselected-label-text-color: var(--md-sys-color
 .auth-page { display: grid; place-items: start center; padding: max(2rem, 14vh) 1rem 2rem; }
 .auth { width: min(100%, 28rem); }
 .app-dialog { width: min(34rem, calc(100vw - 2rem)); }
-.tracking-form { padding-block-start: 8px; }
+.delete-project { --md-sys-color-primary: var(--md-sys-color-error); }
+.project-form, .tracking-form { padding-block-start: 8px; }
 .list-title { font-weight: 600; }
 .data-list {
   --list-edge: 1rem;

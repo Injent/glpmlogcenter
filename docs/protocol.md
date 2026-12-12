@@ -151,37 +151,45 @@ Android SDK передаёт ключ логов проекта в `Authorizatio
 
 Браузер создаёт сессию через `POST /v1/admin/session` с токеном оператора в `Authorization`. Последующие запросы консоли используют cookie сессии. `GET /v1/admin/me` восстанавливает вход, `DELETE /v1/admin/session` завершает сессию. Клиенты API могут передавать токен оператора в каждом запросе.
 
+### Данные проекта
+
+Все проекты поддерживают отслеживание, сборки и настройки. В пределах проекта у каждого `userId` своя карточка. Одинаковые идентификаторы пользователя и устройства в разных проектах не связывают их данные. Маршруты отслеживания, установок, команд и событий без `/projects/{projectId}` обслуживают старых клиентов без проекта.
+
+При первом запуске после обновления сервис автоматически переносит данные в одной транзакции. Для каждого проекта, где у пользователя есть устройства, сохраняются его настройки отслеживания и связи с устройствами этого проекта. Карточка без устройств переходит в единственный существующий проект. Если проектов несколько или нет ни одного, такая карточка остаётся доступна через `GET /v1/admin/tracking` без привязки к проекту. Чтобы отслеживать этого пользователя в нужном проекте, начните отслеживание в нём.
+
+`DELETE /v1/admin/projects/{projectId}` принимает JSON `{"name":"Название проекта"}`. Название должно совпасть полностью, включая регистр и пробелы. При несовпадении сервер возвращает HTTP 422. При успехе сервер удаляет проект со всеми его данными, включая ключи, настройки, устройства, логи и сборки, и возвращает HTTP 204.
+
 ### Отслеживание по userId
 
-`POST /admin/tracking` принимает `{"userId":"…"}` и возвращает карточку сразу, в том числе когда у пользователя пока нет зарегистрированных устройств. Идентификатор карточки сохраняется при повторном запуске отслеживания. Отслеживание действует до ручной остановки и возвращается с `expiresAt: null`. При обновлении сервиса действующие запуски становятся бессрочными. Завершившиеся запуски можно возобновить вручную.
+`POST /admin/projects/{projectId}/tracking` принимает `{"userId":"…"}` и возвращает карточку сразу, в том числе когда у пользователя пока нет зарегистрированных устройств. Идентификатор карточки сохраняется при повторном запуске отслеживания. Отслеживание действует до ручной остановки и возвращается с `expiresAt: null`. При обновлении сервиса действующие запуски становятся бессрочными. Завершившиеся запуски можно возобновить вручную.
 
-При создании можно передать поле `policy` с параметрами `uploadFrom` и `intervalSeconds`. По умолчанию нижняя граница на 24 часа раньше создания карточки, интервал равен 60 секундам. Для изменения используйте `PUT /admin/tracking/{trackingId}/policy` с телом `{"uploadFrom":"2026-12-25T00:00:00Z","intervalSeconds":60}`. Интервал задаётся в секундах от 1 до 86400. Все управляемые установки получат новую версию при следующей выгрузке. Уже сохранённые на сервере записи остаются доступными.
+При создании можно передать поле `policy` с параметрами `uploadFrom` и `intervalSeconds`. По умолчанию нижняя граница на 24 часа раньше создания карточки, интервал равен 60 секундам. Для изменения используйте `PUT /admin/projects/{projectId}/tracking/{trackingId}/policy` с телом `{"uploadFrom":"2026-12-25T00:00:00Z","intervalSeconds":60}`. Интервал задаётся в секундах от 1 до 86400. Все управляемые установки получат новую версию при следующей выгрузке. Уже сохранённые на сервере записи остаются доступными.
 
 Можно остановить отслеживание всей карточки либо установить ручную политику отдельному устройству и тем самым исключить его из текущего запуска. Остановка по карточке отзывает автоматические команды и отключает политики, которые этот запуск включил. Ручные команды под отдельной активной политикой продолжают выполняться.
 
 | Метод и маршрут | Назначение |
 |---|---|
-| POST /admin/tracking | Начать или возобновить отслеживание по `userId`. |
-| GET /admin/tracking | Карточки с количеством устройств и записей, временем последней связи и статусом. |
-| GET /admin/tracking/{trackingId} | Состояние одной карточки. |
-| GET /admin/tracking/{trackingId}/installations | Установки пользователя. |
-| GET /admin/tracking/{trackingId}/records | Логи и исключения всех его установок, по времени получения. |
-| POST /admin/tracking/{trackingId}/stop | Остановить отслеживание. Карточка и полученные данные сохраняются. |
+| POST /admin/projects/{projectId}/tracking | Начать или возобновить отслеживание по `userId`. |
+| GET /admin/projects/{projectId}/tracking | Карточки с количеством устройств и записей, временем последней связи и статусом. |
+| GET /admin/projects/{projectId}/tracking/{trackingId} | Состояние одной карточки. |
+| GET /admin/projects/{projectId}/tracking/{trackingId}/installations | Установки пользователя. |
+| GET /admin/projects/{projectId}/tracking/{trackingId}/records | Логи и исключения всех его установок, по времени получения. |
+| POST /admin/projects/{projectId}/tracking/{trackingId}/stop | Остановить отслеживание. Карточка и полученные данные сохраняются. |
 
 ### Установки и сборки
 
 | Метод и маршрут | Входные параметры |
 |---|---|
-| GET /admin/installations | Точный `userId`. |
-| GET /admin/installations/{id} | Карточка с актуальной политикой, последней подтверждённой политикой и отчётом о буфере. |
-| PUT /admin/installations/{id}/policy | `mode`, `expiresAt` для `ACTIVE`, опционально `level`, `bufferBytes`, `retentionSeconds`. |
-| POST /admin/installations/{id}/commands | `from`, `to`, `expiresAt`, `types`. Возвращает HTTP 201 и команду. |
-| GET /admin/installations/{id}/commands | История команд. |
-| GET /admin/commands/{commandId} | Счётчик записей, последний отчёт буфера и доступная часть периода. |
-| GET /admin/installations/{id}/sessions | Фильтры `kind`, `buildId`, `from`, `to`. |
-| GET /admin/installations/{id}/records | Фильтры `type` (через запятую), `sessionId`, `recordId`, `tag`, `level`, `eventName`, `operationId`, `buildId`, `q`, `from`, `to`, `beforeSequence`, `afterSequence`. Для прямого порядка по номеру `order=asc`. |
-| GET /admin/installations/{id}/audit | История изменений политики и запросов. |
-| GET /admin/builds | Точные фильтры `versionCode`, `buildId`, `applicationId`. Передайте `projectId` для сборок мобильного проекта. Без него выдаются сборки GLPM. |
+| GET /admin/projects/{projectId}/installations | Точный `userId`. |
+| GET /admin/projects/{projectId}/installations/{id} | Карточка с актуальной политикой, последней подтверждённой политикой и отчётом о буфере. |
+| PUT /admin/projects/{projectId}/installations/{id}/policy | `mode`, `expiresAt` для `ACTIVE`, опционально `level`, `bufferBytes`, `retentionSeconds`. |
+| POST /admin/projects/{projectId}/installations/{id}/commands | `from`, `to`, `expiresAt`, `types`. Возвращает HTTP 201 и команду. |
+| GET /admin/projects/{projectId}/installations/{id}/commands | История команд. |
+| GET /admin/projects/{projectId}/commands/{commandId} | Счётчик записей, последний отчёт буфера и доступная часть периода. |
+| GET /admin/projects/{projectId}/installations/{id}/sessions | Фильтры `kind`, `buildId`, `from`, `to`. |
+| GET /admin/projects/{projectId}/installations/{id}/records | Фильтры `type` (через запятую), `sessionId`, `recordId`, `tag`, `level`, `eventName`, `operationId`, `buildId`, `q`, `from`, `to`, `beforeSequence`, `afterSequence`. Для прямого порядка по номеру `order=asc`. |
+| GET /admin/projects/{projectId}/installations/{id}/audit | История изменений политики и запросов. |
+| GET /admin/builds | Точные фильтры `versionCode`, `buildId`, `applicationId`. Передайте `projectId` для сборок мобильного проекта. Без него выдаются только сборки без проекта. |
 
 `PUT /builds/{buildId}/mapping` принимает необработанные байты `mapping.txt` (до 64 МиБ). Метаданные передаются заголовками `X-Application-Id`, `X-Build-Variant`, `X-Version-Code`, `X-Version-Name` и `X-Mapping-Sha256` (64 шестнадцатеричных символа). `buildId` должен совпадать с идентификатором в APK. Повтор с прежними метаданными и байтами возвращает 200. Другой маппинг для того же `(applicationId, buildId)` получает 409. Публикация APK может продолжаться после HTTP 200.
 
@@ -189,7 +197,7 @@ Android SDK передаёт ключ логов проекта в `Authorizatio
 
 ### Обновления журнала
 
-Консоль открывает SSE-поток `GET /v1/admin/log-stream` с cookie сессии. Клиенты API могут передать токен оператора в `Authorization`. Запрос принимает один параметр из `trackingId`, `installationId`, `projectId` или `tracking=all`.
+Консоль открывает SSE-поток `GET /v1/admin/projects/{projectId}/log-stream` с cookie сессии. Клиенты API могут передать токен оператора в `Authorization`. Запрос принимает один параметр из `trackingId`, `installationId`, `projectId` или `tracking=all`.
 
 Потоки журналов отправляют событие `logs` при подключении, после загрузки записей и обработки стеков. Поток `tracking=all` отправляет событие `tracking` при подключении, при изменении отслеживания и после контакта или загрузки записей устройства отслеживаемого пользователя. При получении события консоль запрашивает актуальные данные с текущими фильтрами.
 

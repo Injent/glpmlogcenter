@@ -85,18 +85,32 @@ func projectBuildPrefix(projectID string) string { return projectID + "/" }
 
 func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, _ principal) error {
 	ctx, projectID := r.Context(), r.PathValue("projectId")
+	var input struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(w, r, 4096, &input); err != nil {
+		return err
+	}
 	err := s.store.write(ctx, projectLock(projectID), func(q querySet) error {
-		if err := ensureProject(ctx, q, projectID); err != nil {
-			return err
+		var name string
+		stmt := "SELECT name FROM projects WHERE id=?"
+		if q.postgres {
+			stmt += " FOR UPDATE"
 		}
-		var hasDevices bool
-		if err := q.row(ctx, "SELECT EXISTS (SELECT 1 FROM installations WHERE application_id LIKE ?)", projectBuildPrefix(projectID)+"%").Scan(&hasDevices); err != nil {
-			return err
+		if err := q.row(ctx, stmt, projectID).Scan(&name); err != nil {
+			return notFound(err, "project")
 		}
-		if hasDevices {
-			return fail(409, "project_in_use", "project has registered devices")
+		if input.Name != name {
+			return fail(422, "project_name_mismatch", "project name does not match")
+		}
+		for _, table := range []string{"command_records", "receipts", "tracking_installations", "records", "sessions", "policies", "audit", "commands"} {
+			if _, err := q.exec(ctx, "DELETE FROM "+table+" WHERE installation_id IN (SELECT id FROM installations WHERE project_id=?)", projectID); err != nil {
+				return err
+			}
 		}
 		for _, statement := range []string{
+			"DELETE FROM installations WHERE project_id=?",
+			"DELETE FROM tracked_users WHERE project_id=?",
 			"DELETE FROM project_log_stacks WHERE project_id = ?",
 			"DELETE FROM project_logs WHERE project_id = ?",
 			"DELETE FROM project_access_keys WHERE project_id = ?",

@@ -93,25 +93,25 @@ func NewServer(store *Store, config Config) (*Server, error) {
 	s.route("POST /v1/admin/projects/{projectId}/key", "operator", s.rotateProjectKey)
 	s.route("DELETE /v1/admin/projects/{projectId}", "operator", s.deleteProject)
 	s.route("GET /v1/admin/projects/{projectId}/logs", "operator", s.listProjectLogs)
-	s.route("GET /v1/admin/log-stream", "operator", s.streamLogs)
+	s.deviceRoute("GET /v1/admin/log-stream", s.streamLogs)
 	s.route("POST /v1/projects/{projectId}/logs", "project", s.ingestProjectLogs)
 	s.route("PUT /v1/projects/{projectId}/builds/{buildId}/mapping", "project-mapping", s.putMapping)
-	s.route("GET /v1/admin/installations", "operator", s.findInstallations)
-	s.route("GET /v1/admin/tracking", "operator", s.listTracking)
-	s.route("POST /v1/admin/tracking", "operator", s.startTracking)
-	s.route("PUT /v1/admin/tracking/{trackingId}/policy", "operator", s.editTracking)
-	s.route("GET /v1/admin/tracking/{trackingId}", "operator", s.getTracking)
-	s.route("POST /v1/admin/tracking/{trackingId}/stop", "operator", s.stopTracking)
-	s.route("GET /v1/admin/tracking/{trackingId}/installations", "operator", s.trackedInstallations)
-	s.route("GET /v1/admin/tracking/{trackingId}/records", "operator", s.trackedRecords)
-	s.route("GET /v1/admin/installations/{id}", "operator", s.installationView)
-	s.route("PUT /v1/admin/installations/{id}/policy", "operator", s.setPolicy)
-	s.route("POST /v1/admin/installations/{id}/commands", "operator", s.createCommand)
-	s.route("GET /v1/admin/installations/{id}/commands", "operator", s.listCommands)
-	s.route("GET /v1/admin/commands/{commandId}", "operator", s.getCommand)
-	s.route("GET /v1/admin/installations/{id}/sessions", "operator", s.listSessions)
-	s.route("GET /v1/admin/installations/{id}/records", "operator", s.listRecords)
-	s.route("GET /v1/admin/installations/{id}/audit", "operator", s.listAudit)
+	s.deviceRoute("GET /v1/admin/installations", s.findInstallations)
+	s.deviceRoute("GET /v1/admin/tracking", s.listTracking)
+	s.deviceRoute("POST /v1/admin/tracking", s.startTracking)
+	s.deviceRoute("PUT /v1/admin/tracking/{trackingId}/policy", s.editTracking)
+	s.deviceRoute("GET /v1/admin/tracking/{trackingId}", s.getTracking)
+	s.deviceRoute("POST /v1/admin/tracking/{trackingId}/stop", s.stopTracking)
+	s.deviceRoute("GET /v1/admin/tracking/{trackingId}/installations", s.trackedInstallations)
+	s.deviceRoute("GET /v1/admin/tracking/{trackingId}/records", s.trackedRecords)
+	s.deviceRoute("GET /v1/admin/installations/{id}", s.installationView)
+	s.deviceRoute("PUT /v1/admin/installations/{id}/policy", s.setPolicy)
+	s.deviceRoute("POST /v1/admin/installations/{id}/commands", s.createCommand)
+	s.deviceRoute("GET /v1/admin/installations/{id}/commands", s.listCommands)
+	s.deviceRoute("GET /v1/admin/commands/{commandId}", s.getCommand)
+	s.deviceRoute("GET /v1/admin/installations/{id}/sessions", s.listSessions)
+	s.deviceRoute("GET /v1/admin/installations/{id}/records", s.listRecords)
+	s.deviceRoute("GET /v1/admin/installations/{id}/audit", s.listAudit)
 	s.route("GET /v1/admin/builds", "operator", s.listBuilds)
 	s.route("PUT /v1/builds/{buildId}/mapping", "ci", s.putMapping)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -350,4 +350,37 @@ func parseTime(value string) (time.Time, error) {
 		return time.Time{}, fail(400, "invalid_time", fmt.Sprintf("invalid ISO 8601 timestamp: %q", value))
 	}
 	return stamp.UTC(), nil
+}
+
+// Unprefixed routes are reserved for legacy clients without a project.
+func (s *Server) deviceRoute(pattern string, handle handler) {
+	scoped := func(w http.ResponseWriter, r *http.Request, p principal) error {
+		ctx, q := r.Context(), s.store.read()
+		project := r.PathValue("projectId")
+		if project != "" {
+			if err := ensureProject(ctx, q, project); err != nil {
+				return err
+			}
+		}
+		if device := r.PathValue("id"); device != "" {
+			if err := ensureDeviceScope(ctx, q, project, device); err != nil {
+				return err
+			}
+		}
+		if command := r.PathValue("commandId"); command != "" {
+			var found string
+			if err := q.row(ctx, `SELECT c.id FROM commands c JOIN installations i ON c.installation_id=i.id
+                WHERE c.id=? AND COALESCE(i.project_id,'')=?`, command, project).Scan(&found); err != nil {
+				return notFound(err, "command")
+			}
+		}
+		return handle(w, r, p)
+	}
+	s.route(pattern, "operator", scoped)
+	s.route(strings.Replace(pattern, "/admin/", "/admin/projects/{projectId}/", 1), "operator", scoped)
+}
+
+func ensureDeviceScope(ctx context.Context, q querySet, project, device string) error {
+	var found string
+	return notFound(q.row(ctx, "SELECT id FROM installations WHERE id=? AND COALESCE(project_id,'')=?", device, project).Scan(&found), "installation")
 }

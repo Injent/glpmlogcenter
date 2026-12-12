@@ -4,10 +4,11 @@ import '@m3e/web/dialog'
 import '@m3e/web/tabs'
 import { useRoute, useRouter } from 'vue-router'
 import DevicePage from './DevicePage.vue'
-import { allPages, api, useLoader, useUpdates } from './api'
+import { allPages, api, useLoader, useProjectPath, useUpdates } from './api'
 import { androidName, deviceName, trackingStatus } from './format'
 
-const props = defineProps({ trackingId: String, installationId: String })
+const projectPath = useProjectPath()
+const props = defineProps({ projectId: String, trackingId: String, installationId: String })
 const emit = defineEmits(['page-title'])
 const route = useRoute()
 const router = useRouter()
@@ -15,12 +16,12 @@ const chosen = ref('')
 const action = ref('')
 const saving = ref(false)
 const actionError = ref('')
-const path = props.trackingId ? '/tracking/' + encodeURIComponent(props.trackingId) : ''
-const directPath = props.installationId ? '/installations/' + encodeURIComponent(props.installationId) : ''
+const path = props.trackingId ? projectPath + '/tracking/' + encodeURIComponent(props.trackingId) : ''
+const directPath = props.installationId ? projectPath + '/installations/' + encodeURIComponent(props.installationId) : ''
 
 const summary = useLoader(() => path || directPath, (url, signal) => api(url, { signal }))
 const devices = useLoader(
-  () => path || (summary.data.value ? '/installations' : ''),
+  () => path || (summary.data.value ? projectPath + '/installations' : ''),
   async (url, signal) => {
     if (!path) {
       const current = await allPages(url, { query: { userId: summary.data.value.userId }, signal })
@@ -76,7 +77,7 @@ async function changeTracking() {
   saving.value = true
   actionError.value = ''
   try {
-    const result = await api(action.value === 'stop' ? path + '/stop' : '/tracking', {
+    const result = await api(action.value === 'stop' ? path + '/stop' : projectPath + '/tracking', {
       method: 'POST', body: action.value === 'start' ? { userId: user.value.userId } : undefined,
     })
     summary.data.value = result

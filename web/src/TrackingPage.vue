@@ -2,17 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import '@m3e/web/dialog'
 import { useRouter } from 'vue-router'
-import { allPages, api, useLoader, useUpdates } from './api'
+import { allPages, api, useLoader, useProjectPath, useUpdates } from './api'
 import { date, trackingStatus } from './format'
 import { pageLabel, pageSize, usePage } from './pagination'
 
+const projectPath = useProjectPath()
 const router = useRouter()
 const search = ref('')
 const visible = ref(false)
 const userId = ref('')
 const saving = ref(false)
 const saveError = ref('')
-const { data, busy, error, load } = useLoader(() => '/tracking', (path, signal) => allPages(path, { signal }), [])
+const { data, busy, error, load } = useLoader(() => projectPath + '/tracking', (path, signal) => allPages(path, { signal }), [])
 const filtered = computed(() => data.value.filter(item => item.userId.toLowerCase().includes(search.value.trim().toLowerCase())))
 const { page, rows } = usePage(filtered)
 watch(search, () => { page.value = 0 })
@@ -45,7 +46,7 @@ async function savePolicy() {
   try {
     const item = editing.value
     const from = uploadFrom.value === localTime(item.uploadFrom) ? item.uploadFrom : new Date(uploadFrom.value).toISOString()
-    await api('/tracking/' + encodeURIComponent(item.trackingId) + '/policy', {
+    await api(projectPath + '/tracking/' + encodeURIComponent(item.trackingId) + '/policy', {
       method: 'PUT', body: { uploadFrom: from, intervalSeconds: intervalSeconds.value },
     })
     editing.value = null
@@ -76,7 +77,7 @@ async function start() {
   saveError.value = ''
   try {
     const policy = { uploadFrom: new Date(uploadFrom.value).toISOString(), intervalSeconds: intervalSeconds.value }
-    const item = await api('/tracking', { method: 'POST', body: { userId: userId.value.trim(), policy } })
+    const item = await api(projectPath + '/tracking', { method: 'POST', body: { userId: userId.value.trim(), policy } })
     visible.value = false
     void router.push(userRoute(item))
   } catch (reason) {

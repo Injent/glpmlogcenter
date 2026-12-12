@@ -18,44 +18,40 @@ const restoring = ref(true)
 const restoreError = ref('')
 const signingOut = ref(false)
 const signOutError = ref('')
-const mainProjectName = 'ГЛПМ Android'
 const projectId = computed(() => route.params.projectId || '')
 const projects = useLoader(() => operator.value, (_, signal) => allPages('/projects', { signal }), [])
-const mainProject = computed(() => projects.data.value.find(item => item.name === mainProjectName))
-const otherProjects = computed(() => projects.data.value.filter(item => item.id !== mainProject.value?.id))
-const mainWorkspace = computed(() => !projectId.value || projectId.value === mainProject.value?.id)
+const project = computed(() => projects.data.value.find(item => item.id === projectId.value))
+watch([() => route.path, projects.data, projects.busy], () => {
+  if (!operator.value || !route.name || projects.busy.value || projects.error.value || project.value) return
+  const first = projects.data.value[0]
+  if (first) void router.replace({ name: 'tracking', params: { projectId: first.id } })
+  else if (projectId.value) void router.replace('/')
+})
+
+async function projectDeleted() {
+  projects.data.value = projects.data.value.filter(item => item.id !== projectId.value)
+  await projects.load()
+}
+
 const deviceDetailsPage = computed(() => ['tracked-user', 'installation'].includes(route.name))
 const accountTitle = ref('')
 watch(() => route.path, () => { accountTitle.value = '' })
 const pageTitle = computed(() => {
+  if (!project.value) return 'Проекты'
   if (route.name === 'tracking') return 'Отслеживание'
-  if (route.name === 'builds' || route.name === 'project-builds') return 'Сборки'
-  if (route.name === 'settings' || route.name === 'project-settings') return 'Настройки'
+  if (route.name === 'builds') return 'Сборки'
+  if (route.name === 'settings') return 'Настройки'
   return accountTitle.value || 'Детали устройства'
 })
 
-const viewProps = computed(() => {
-  switch (route.name) {
-    case 'builds': return { mainProjectId: mainProject.value?.id }
-    case 'settings': return { projectId: mainProject.value?.id }
-    default: return {}
-  }
-})
+const viewProps = computed(() => route.name === 'settings'
+  ? { projectId: projectId.value, projectName: project.value?.name } : {})
 
-const menu = computed(() => {
-  if (!mainWorkspace.value) {
-    const params = { projectId: projectId.value }
-    return [
-      { label: 'Сборки', icon: 'inventory_2', to: { name: 'project-builds', params }, current: route.name === 'project-builds' },
-      { label: 'Настройки', icon: 'settings', to: { name: 'project-settings', params }, current: route.name === 'project-settings' },
-    ]
-  }
-  return [
-    { label: 'Отслеживание', icon: 'devices', to: { name: 'tracking' }, current: route.name === 'tracking' || deviceDetailsPage.value },
-    { label: 'Сборки', icon: 'inventory_2', to: { name: 'builds' }, current: ['builds', 'project-builds'].includes(route.name) },
-    { label: 'Настройки', icon: 'settings', to: { name: 'settings' }, current: ['settings', 'project-settings'].includes(route.name) },
-  ]
-})
+const menu = computed(() => [
+  { label: 'Отслеживание', icon: 'devices', to: { name: 'tracking' }, current: route.name === 'tracking' || deviceDetailsPage.value },
+  { label: 'Сборки', icon: 'inventory_2', to: { name: 'builds' }, current: route.name === 'builds' },
+  { label: 'Настройки', icon: 'settings', to: { name: 'settings' }, current: route.name === 'settings' },
+])
 
 function updateLayout(event) {
   mobile.value = event.matches
@@ -85,7 +81,7 @@ function navigate(to) {
 }
 
 function selectProject(id) {
-  navigate(id ? { name: 'project-builds', params: { projectId: id } } : { name: 'tracking' })
+  navigate({ name: 'tracking', params: { projectId: id } })
 }
 
 async function logout() {
@@ -186,9 +182,9 @@ async function submit() {
           <m3e-icon-button v-if="mobile" aria-label="Закрыть меню" @click="drawerOpen = false">
             <m3e-icon name="close" variant="rounded" aria-hidden="true" />
           </m3e-icon-button>
-          <ProjectMenu :projects="otherProjects" :project-id="mainWorkspace ? '' : projectId" :main-label="mainProjectName" :busy="projects.busy.value"
+          <ProjectMenu :projects="projects.data.value" :project-id="projectId" :busy="projects.busy.value"
             :error="projects.error.value" @select="selectProject" @refresh="projects.load()" />
-          <m3e-nav-menu>
+          <m3e-nav-menu v-if="project">
             <m3e-nav-menu-item v-for="item in menu" :key="item.to.name" :selected="item.current"
               :aria-current="item.current ? 'page' : undefined" @click="navigate(item.to)">
               <m3e-icon slot="icon" :name="item.icon" variant="rounded" aria-hidden="true" />
@@ -200,14 +196,13 @@ async function submit() {
           :class="{ 'device-details-pane': deviceDetailsPage }">
           <main>
             <m3e-callout v-if="signOutError" variant="error" role="alert">{{ signOutError }}</m3e-callout>
-            <template v-if="route.name === 'settings' && !mainProject">
-              <m3e-loading-indicator v-if="projects.busy.value" aria-label="Загрузка проекта" />
-              <m3e-callout v-else variant="error" role="alert">
-                {{ projects.error.value || 'Проект «ГЛПМ Android» отсутствует.' }}
-              </m3e-callout>
+            <template v-if="!project">
+              <m3e-loading-indicator v-if="projects.busy.value" aria-label="Загрузка проектов" />
+              <m3e-callout v-else-if="projects.error.value" variant="error" role="alert">{{ projects.error.value }}</m3e-callout>
+              <p v-else>Создайте проект в меню проектов.</p>
             </template>
             <RouterView v-else v-slot="{ Component }">
-              <component :is="Component" v-if="Component" v-bind="viewProps" @page-title="accountTitle = $event" />
+              <component :is="Component" v-if="Component" v-bind="viewProps" @deleted="projectDeleted" @page-title="accountTitle = $event" />
             </RouterView>
           </main>
         </m3e-content-pane>

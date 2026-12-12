@@ -6,7 +6,6 @@ import { api } from './api'
 const props = defineProps({
   projects: { type: Array, required: true },
   projectId: String,
-  mainLabel: { type: String, required: true },
   busy: Boolean,
   error: String,
 })
@@ -16,7 +15,7 @@ const creating = ref(false)
 const saving = ref(false)
 const createError = ref('')
 const label = computed(() => props.projects.find(item => item.id === props.projectId)?.name
-  || (props.projectId ? 'Мобильный проект' : props.mainLabel))
+  || 'Проекты')
 
 function openCreate() {
   name.value = ''
@@ -48,7 +47,6 @@ async function create() {
       <m3e-icon slot="trailing-icon" name="keyboard_arrow_down" variant="rounded" aria-hidden="true" />
     </m3e-button>
     <m3e-menu id="project-menu" aria-label="Проекты">
-      <m3e-menu-item-radio :checked="!projectId" @click="emit('select', '')">{{ mainLabel }}</m3e-menu-item-radio>
       <m3e-menu-item-radio v-for="project in projects" :key="project.id" :checked="project.id === projectId"
         @click="emit('select', project.id)">{{ project.name }}</m3e-menu-item-radio>
       <m3e-menu-item v-if="busy" disabled>Загрузка проектов…</m3e-menu-item>
@@ -62,7 +60,7 @@ async function create() {
       @closed="creating = false">
       <span slot="header">Создать проект</span>
       <m3e-icon slot="close-icon" name="close" variant="rounded" />
-      <form class="stack" @submit.prevent="create">
+      <form class="stack project-form" @submit.prevent="create">
         <m3e-form-field>
           <label slot="label" for="project-name">Название</label>
           <input id="project-name" v-model="name" required maxlength="80" autofocus>

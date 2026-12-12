@@ -37,9 +37,9 @@ const trackingFields = `t.id, t.user_id, t.generation, t.started_at, t.expires_a
     (SELECT upload_from FROM tracking_upload_settings WHERE tracking_id=t.id),
     (SELECT interval_seconds FROM tracking_upload_settings WHERE tracking_id=t.id)`
 
-const trackingSummary = `(SELECT COUNT(*) FROM installations i WHERE i.user_id = t.user_id),
-	(SELECT COUNT(*) FROM installations i JOIN records r ON r.installation_id = i.id WHERE i.user_id = t.user_id),
-	(SELECT MAX(i.last_contact) FROM installations i WHERE i.user_id = t.user_id)`
+const trackingSummary = `(SELECT COUNT(*) FROM installations i WHERE i.user_id = t.user_id AND COALESCE(i.project_id,'') = COALESCE(t.project_id,'')),
+	(SELECT COUNT(*) FROM installations i JOIN records r ON r.installation_id = i.id WHERE i.user_id = t.user_id AND COALESCE(i.project_id,'') = COALESCE(t.project_id,'')),
+	(SELECT MAX(i.last_contact) FROM installations i WHERE i.user_id = t.user_id AND COALESCE(i.project_id,'') = COALESCE(t.project_id,''))`
 
 func scanTracking(row scanner, now time.Time, summary bool) (trackingView, error) {
 	var t trackingView
@@ -69,33 +69,34 @@ func scanTracking(row scanner, now time.Time, summary bool) (trackingView, error
 	return t, err
 }
 
-func trackingByUser(ctx context.Context, q querySet, userID string, now time.Time) (trackingView, error) {
-	return scanTracking(q.row(ctx, "SELECT "+trackingFields+" FROM tracked_users t WHERE t.user_id = ?", userID), now, false)
+func trackingByUser(ctx context.Context, q querySet, projectID, userID string, now time.Time) (trackingView, error) {
+	return scanTracking(q.row(ctx, "SELECT "+trackingFields+" FROM tracked_users t WHERE COALESCE(t.project_id,'')=? AND t.user_id = ?", projectID, userID), now, false)
 }
 
-func trackingByID(ctx context.Context, q querySet, id string, now time.Time) (trackingView, error) {
-	t, err := scanTracking(q.row(ctx, "SELECT "+trackingFields+", "+trackingSummary+" FROM tracked_users t WHERE t.id = ?", id), now, true)
+func trackingByID(ctx context.Context, q querySet, projectID, id string, now time.Time) (trackingView, error) {
+	t, err := scanTracking(q.row(ctx, "SELECT "+trackingFields+", "+trackingSummary+" FROM tracked_users t WHERE COALESCE(t.project_id,'')=? AND t.id = ?", projectID, id), now, true)
 	return t, notFound(err, "tracked user")
 }
 
-func trackingUser(ctx context.Context, q querySet, id string) (string, error) {
+func trackingUser(ctx context.Context, q querySet, projectID, id string) (string, error) {
 	var userID string
-	err := q.row(ctx, "SELECT user_id FROM tracked_users WHERE id = ?", id).Scan(&userID)
+	err := q.row(ctx, "SELECT user_id FROM tracked_users WHERE COALESCE(project_id,'')=? AND id = ?", projectID, id).Scan(&userID)
 	return userID, notFound(err, "tracked user")
 }
 
-func (s *Server) notifyTrackingList(ctx context.Context, userID string) {
-	if !s.events.hasSubscribers(trackingListTopic) {
+func (s *Server) notifyTrackingList(ctx context.Context, projectID, userID string) {
+	if !s.events.hasSubscribers(trackingListTopic(projectID)) {
 		return
 	}
 	var tracked bool
-	err := s.store.read().row(ctx, "SELECT EXISTS (SELECT 1 FROM tracked_users WHERE user_id = ?)", userID).Scan(&tracked)
+	err := s.store.read().row(ctx, "SELECT EXISTS (SELECT 1 FROM tracked_users WHERE COALESCE(project_id,'')=? AND user_id = ?)", projectID, userID).Scan(&tracked)
 	if err == nil && tracked {
-		s.events.publish(trackingListTopic)
+		s.events.publish(trackingListTopic(projectID))
 	}
 }
 
 func (s *Server) startTracking(w http.ResponseWriter, r *http.Request, p principal) error {
+	projectID := r.PathValue("projectId")
 	var input struct {
 		UserID   string          `json:"userId"`
 		Settings *uploadSettings `json:"policy"`
@@ -114,15 +115,15 @@ func (s *Server) startTracking(w http.ResponseWriter, r *http.Request, p princip
 	ctx := r.Context()
 	status := http.StatusOK
 	var result trackingView
-	err := s.store.write(ctx, userLock(input.UserID), func(q querySet) error {
+	err := s.store.write(ctx, userLock(scopedUser(projectID, input.UserID)), func(q querySet) error {
 		now := s.now()
-		t, err := trackingByUser(ctx, q, input.UserID, now)
+		t, err := trackingByUser(ctx, q, projectID, input.UserID, now)
 		switch {
 		case absent(err):
 			t.ID = id()
 			status = http.StatusCreated
-			_, err = q.exec(ctx, `INSERT INTO tracked_users (id, user_id, generation, started_at, expires_at, actor)
-				VALUES (?, ?, 1, ?, 0, ?)`, t.ID, input.UserID, now.UnixNano(), p.Subject)
+			_, err = q.exec(ctx, `INSERT INTO tracked_users (id, project_id, user_id, generation, started_at, expires_at, actor)
+				VALUES (?, NULLIF(?,''), ?, 1, ?, 0, ?)`, t.ID, projectID, input.UserID, now.UnixNano(), p.Subject)
 		case err == nil && t.Status != "tracking":
 			_, err = q.exec(ctx, `UPDATE tracked_users SET generation = generation + 1, started_at = ?, expires_at = 0,
 				stopped_at = NULL, actor = ?, stopped_by = NULL WHERE id = ?`, now.UnixNano(), p.Subject, t.ID)
@@ -135,26 +136,26 @@ func (s *Server) startTracking(w http.ResponseWriter, r *http.Request, p princip
 				return err
 			}
 		}
-		result, err = trackingByID(ctx, q, t.ID, now)
+		result, err = trackingByID(ctx, q, projectID, t.ID, now)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	s.events.publish(trackingListTopic)
-	s.events.publishDevice(input.UserID)
+	s.events.publish(trackingListTopic(projectID))
+	s.events.publishDevice(scopedUser(projectID, input.UserID))
 	return writeJSON(w, status, result)
 }
 
 func (s *Server) listTracking(w http.ResponseWriter, r *http.Request, _ principal) error {
 	now := s.now()
 	return scanPage(r.Context(), w, r, s.store.read(), "SELECT "+trackingFields+", "+trackingSummary+
-		" FROM tracked_users t ORDER BY t.started_at DESC, t.id", nil,
+		" FROM tracked_users t WHERE COALESCE(t.project_id,'')=? ORDER BY t.started_at DESC, t.id", []any{r.PathValue("projectId")},
 		func(row scanner) (trackingView, error) { return scanTracking(row, now, true) })
 }
 
 func (s *Server) getTracking(w http.ResponseWriter, r *http.Request, _ principal) error {
-	t, err := trackingByID(r.Context(), s.store.read(), r.PathValue("trackingId"), s.now())
+	t, err := trackingByID(r.Context(), s.store.read(), r.PathValue("projectId"), r.PathValue("trackingId"), s.now())
 	if err != nil {
 		return err
 	}
@@ -163,7 +164,7 @@ func (s *Server) getTracking(w http.ResponseWriter, r *http.Request, _ principal
 
 func (s *Server) trackedInstallations(w http.ResponseWriter, r *http.Request, _ principal) error {
 	ctx, q, now := r.Context(), s.store.read(), s.now()
-	userID, err := trackingUser(ctx, q, r.PathValue("trackingId"))
+	userID, err := trackingUser(ctx, q, r.PathValue("projectId"), r.PathValue("trackingId"))
 	if err != nil {
 		return err
 	}
@@ -171,14 +172,15 @@ func (s *Server) trackedInstallations(w http.ResponseWriter, r *http.Request, _ 
 }
 
 func (s *Server) trackedRecords(w http.ResponseWriter, r *http.Request, _ principal) error {
+	projectID := r.PathValue("projectId")
 	ctx, q := r.Context(), s.store.read()
-	userID, err := trackingUser(ctx, q, r.PathValue("trackingId"))
+	userID, err := trackingUser(ctx, q, projectID, r.PathValue("trackingId"))
 	if err != nil {
 		return err
 	}
 	return scanPage(ctx, w, r, q, `SELECT r.content, r.received_at, r.retrace_status, r.restored_stack, r.retrace_error
-		FROM records r JOIN installations i ON i.id = r.installation_id WHERE i.user_id = ?
-		AND r.kind IN ('log', 'exception') ORDER BY r.received_at DESC, r.installation_id, r.seq DESC`, []any{userID}, scanRecord)
+		FROM records r JOIN installations i ON i.id = r.installation_id WHERE COALESCE(i.project_id,'')=? AND i.user_id = ?
+		AND r.kind IN ('log', 'exception') ORDER BY r.received_at DESC, r.installation_id, r.seq DESC`, []any{projectID, userID}, scanRecord)
 }
 
 type trackingInstallation struct {
@@ -189,7 +191,7 @@ type trackingInstallation struct {
 }
 
 func syncTracking(ctx context.Context, q querySet, i *installation, now time.Time) error {
-	t, err := trackingByUser(ctx, q, i.UserID, now)
+	t, err := trackingByUser(ctx, q, i.ProjectID, i.UserID, now)
 	if absent(err) || (err == nil && t.Status != "tracking") {
 		return nil
 	}
@@ -246,7 +248,7 @@ func syncTracking(ctx context.Context, q querySet, i *installation, now time.Tim
 }
 
 func suppressTracking(ctx context.Context, q querySet, i installation, now time.Time) error {
-	t, err := trackingByUser(ctx, q, i.UserID, now)
+	t, err := trackingByUser(ctx, q, i.ProjectID, i.UserID, now)
 	if absent(err) || (err == nil && t.Status != "tracking") {
 		return nil
 	}
@@ -271,15 +273,16 @@ func cancelTrackedCommand(ctx context.Context, q querySet, t trackingView, insta
 }
 
 func (s *Server) stopTracking(w http.ResponseWriter, r *http.Request, p principal) error {
+	projectID := r.PathValue("projectId")
 	ctx, trackingID := r.Context(), r.PathValue("trackingId")
-	userID, err := trackingUser(ctx, s.store.read(), trackingID)
+	userID, err := trackingUser(ctx, s.store.read(), projectID, trackingID)
 	if err != nil {
 		return err
 	}
 	var affected []string
-	err = s.store.write(ctx, userLock(userID), func(q querySet) error {
+	err = s.store.write(ctx, userLock(scopedUser(projectID, userID)), func(q querySet) error {
 		now := s.now()
-		current, err := trackingByUser(ctx, q, userID, now)
+		current, err := trackingByUser(ctx, q, projectID, userID, now)
 		if err != nil || current.Status != "tracking" {
 			return err
 		}
@@ -318,9 +321,9 @@ func (s *Server) stopTracking(w http.ResponseWriter, r *http.Request, p principa
 	if err != nil {
 		return err
 	}
-	s.events.publish(trackingListTopic)
-	s.events.publishDevice(userID, affected...)
-	t, err := trackingByID(ctx, s.store.read(), trackingID, s.now())
+	s.events.publish(trackingListTopic(projectID))
+	s.events.publishDevice(scopedUser(projectID, userID), affected...)
+	t, err := trackingByID(ctx, s.store.read(), projectID, trackingID, s.now())
 	if err != nil {
 		return err
 	}
@@ -350,7 +353,7 @@ func devicePolicy(ctx context.Context, q querySet, i installation, now time.Time
 	result := controlResponse{policy: i.Policy, Commands: []command{}, PollAfterSeconds: 60, ServerTime: now}
 	result.Mode = i.Policy.effective(now)
 	if result.Mode == active {
-		t, err := trackingByUser(ctx, q, i.UserID, now)
+		t, err := trackingByUser(ctx, q, i.ProjectID, i.UserID, now)
 		if err != nil && !absent(err) {
 			return result, err
 		}
@@ -364,6 +367,7 @@ func devicePolicy(ctx context.Context, q querySet, i installation, now time.Time
 }
 
 func (s *Server) editTracking(w http.ResponseWriter, r *http.Request, p principal) error {
+	projectID := r.PathValue("projectId")
 	var input uploadSettings
 	if err := readJSON(w, r, 16384, &input); err != nil {
 		return err
@@ -372,15 +376,15 @@ func (s *Server) editTracking(w http.ResponseWriter, r *http.Request, p principa
 		return err
 	}
 	ctx, trackingID := r.Context(), r.PathValue("trackingId")
-	user, err := trackingUser(ctx, s.store.read(), trackingID)
+	user, err := trackingUser(ctx, s.store.read(), projectID, trackingID)
 	if err != nil {
 		return err
 	}
 	var affected []string
 	var result trackingView
-	err = s.store.write(ctx, userLock(user), func(q querySet) error {
+	err = s.store.write(ctx, userLock(scopedUser(projectID, user)), func(q querySet) error {
 		now := s.now()
-		t, err := trackingByID(ctx, q, trackingID, now)
+		t, err := trackingByID(ctx, q, projectID, trackingID, now)
 		if err != nil {
 			return err
 		}
@@ -422,14 +426,14 @@ func (s *Server) editTracking(w http.ResponseWriter, r *http.Request, p principa
 			}
 			affected = append(affected, i.ID)
 		}
-		result, err = trackingByID(ctx, q, t.ID, now)
+		result, err = trackingByID(ctx, q, projectID, t.ID, now)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	s.events.publish(trackingListTopic)
-	s.events.publishDevice(user, affected...)
+	s.events.publish(trackingListTopic(projectID))
+	s.events.publishDevice(scopedUser(projectID, user), affected...)
 	return writeJSON(w, 200, result)
 }
 

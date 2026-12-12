@@ -68,6 +68,7 @@ CREATE INDEX IF NOT EXISTS project_stacks_by_status ON project_log_stacks (retra
 
 CREATE TABLE IF NOT EXISTS installations (
     id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES projects(id),
     user_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
     application_id TEXT NOT NULL,
@@ -113,7 +114,8 @@ CREATE TABLE IF NOT EXISTS commands (
 
 CREATE TABLE IF NOT EXISTS tracked_users (
     id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL UNIQUE,
+    project_id TEXT REFERENCES projects(id),
+    user_id TEXT NOT NULL,
     generation BIGINT NOT NULL,
     started_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,

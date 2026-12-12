@@ -1,10 +1,11 @@
 <script setup>
 import { computed, ref } from 'vue'
 import RecordViewer from './RecordViewer.vue'
-import { allPages, api, useDeadlineRefresh, useLoader, useUpdates } from './api'
+import { allPages, api, useDeadlineRefresh, useLoader, useProjectPath, useUpdates } from './api'
 import { pageLabel, pageSize, usePage } from './pagination'
 import { date, deviceDetails, deviceName, label, range, recentRange } from './format'
 
+const projectPath = useProjectPath()
 const props = defineProps({ device: { type: Object, required: true } })
 
 const tab = ref('logs')
@@ -12,9 +13,9 @@ const hours = ref(1)
 const bounds = ref(recentRange(hours.value))
 const context = ref(null)
 const commandId = ref('')
-const path = '/installations/' + encodeURIComponent(props.device.installationId)
+const path = projectPath + '/installations/' + encodeURIComponent(props.device.installationId)
 const commands = useLoader(() => tab.value === 'commands' && path + '/commands', (url, signal) => allPages(url, { signal }), [])
-const detail = useLoader(() => commandId.value && '/commands/' + encodeURIComponent(commandId.value), (url, signal) => api(url, { signal }))
+const detail = useLoader(() => commandId.value && projectPath + '/commands/' + encodeURIComponent(commandId.value), (url, signal) => api(url, { signal }))
 const audit = useLoader(() => tab.value === 'audit' && path + '/audit', (url, signal) => allPages(url, { signal }), [])
 const sessions = useLoader(() => path + '/sessions', (url, signal) => allPages(url, { signal }), [])
 const sessionDetails = computed(() => {
