@@ -80,10 +80,10 @@ def install(payload_path):
     database_url = ("postgresql://glpm_workspace:" + quote(payload["databasePassword"], safe="")
                     + "@localhost/glpm_workspace?host=/var/run/postgresql&sslmode=disable")
     test_env = dict(os.environ, PGPASSWORD=payload["databasePassword"], PGCONNECT_TIMEOUT="5")
-    if run(["runuser", "-u", ACCOUNT, "--", "psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT,
+    if run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT,
             "-d", ACCOUNT, "-c", "SELECT current_database() || ':' || current_user"], env=test_env) != ACCOUNT + ":" + ACCOUNT:
         raise RuntimeError("The isolated PostgreSQL database is not accessible")
-    psql = ["runuser", "-u", ACCOUNT, "--", "psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT]
+    psql = ["/usr/sbin/runuser", "-u", ACCOUNT, "--", "psql", "-XAt", "-h", "/var/run/postgresql", "-U", ACCOUNT]
     privileged = run(psql + ["-d", ACCOUNT, "-c", "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user"], env=test_env)
     memberships = run(psql + ["-d", ACCOUNT, "-c", "SELECT count(*) FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=current_user)"], env=test_env)
     if privileged != "f" or memberships != "0":
@@ -117,6 +117,7 @@ def install(payload_path):
                        for line in Path(path).read_text().splitlines() if line and not line.startswith("#")):
                 raise RuntimeError("Missing subordinate UID/GID allocation")
         ROOT_CONFIG.mkdir(mode=0o750)
+        ROOT_CONFIG.chmod(0o750)
         os.chown(ROOT_CONFIG, 0, user.pw_gid)
         config = {"port": 8080, "database_url": database_url}
         write(ROOT_CONFIG / "config.json", json.dumps(config), 0o640, gid=user.pw_gid)
@@ -126,17 +127,19 @@ def install(payload_path):
                   "CI_KEYS": json.dumps({"glpm-mobile": payload["ciToken"]}, separators=(",", ":"))}
         write(ROOT_CONFIG / "app.env", "".join(k + "=" + v + "\n" for k, v in values.items()), 0o640, gid=user.pw_gid)
         HELPER.parent.mkdir(mode=0o755, exist_ok=True)
+        HELPER.parent.chmod(0o755)
         write(HELPER, (source / "server.py").read_text(), 0o755)
         write(UNIT, (source / "glpm-logcenter.service").read_text(), 0o644)
         for directory in (home / ".local", home / ".local/share", state, state / "data", state / "backups"):
             directory.mkdir(mode=0o700, exist_ok=True)
             os.chown(directory, user.pw_uid, user.pw_gid)
         KEYS.parent.mkdir(mode=0o755, exist_ok=True)
+        KEYS.parent.chmod(0o755)
         write(KEYS, 'restrict,port-forwarding,permitopen="127.0.0.1:5432",command="/usr/sbin/nologin" '
               + found[0] + '\nrestrict,command="/usr/bin/python3 -I /usr/local/libexec/glpm-logcenter.py ssh" '
               + public + "\n", 0o644)
         write(SSH, updated_ssh(old_ssh), 0o644)
-        run(["usermod", "--shell", "/bin/sh", ACCOUNT])
+        run(["/usr/sbin/usermod", "--shell", "/bin/sh", ACCOUNT])
         run(["/usr/sbin/sshd", "-t"])
         if options("user=rcfhrz,addr=127.0.0.1,host=localhost") != admin_before:
             raise RuntimeError("Administrator SSH settings changed")
@@ -154,11 +157,16 @@ def install(payload_path):
         run(["systemctl", "start", f"user@{user.pw_uid}.service"])
         # A hard limit for the shared account includes builds, pulls, and app processes.
         run(["systemctl", "set-property", f"user-{user.pw_uid}.slice", "MemoryMax=1536M", "CPUQuota=100%", "TasksMax=512"])
-        run(["runuser", "-u", ACCOUNT, "--", "systemctl", "--user", "daemon-reload"], env=user_env)
-        run(["runuser", "-u", ACCOUNT, "--", "systemctl", "--user", "enable", "glpm-logcenter.service"], env=user_env)
-        info = json.loads(run(["runuser", "-u", ACCOUNT, "--", "podman", "info", "--format", "json"], env=user_env, timeout=30))
+        run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "systemctl", "--user", "daemon-reload"], env=user_env)
+        run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "systemctl", "--user", "enable", "glpm-logcenter.service"], env=user_env)
+        info = json.loads(run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "podman", "info", "--format", "json"], env=user_env, timeout=30))
         if not info["host"]["security"]["rootless"]:
             raise RuntimeError("Podman is not rootless")
+        # Verify the actual runtime identity can read root-owned configuration and helper.
+        status = json.loads(run(["/usr/sbin/runuser", "-u", ACCOUNT, "--", "/usr/bin/python3", "-I", str(HELPER), "ssh"],
+                                env=dict(user_env, SSH_ORIGINAL_COMMAND="status"), timeout=10))
+        if status["image"] is not None:
+            raise RuntimeError("Unexpected existing deployment state")
         run(["systemctl", "reload", "ssh"])
         payload_path.unlink()
         print(json.dumps({"installed": True, "sshUser": ACCOUNT, "rootless": True,
@@ -168,7 +176,7 @@ def install(payload_path):
         # Restore SSH before reporting failure. Never leave a shell-enabled account.
         SSH.write_text(old_ssh)
         SSH.chmod(0o644)
-        run(["usermod", "--shell", user.pw_shell, ACCOUNT])
+        run(["/usr/sbin/usermod", "--shell", user.pw_shell, ACCOUNT])
         run(["/usr/sbin/sshd", "-t"])
         run(["systemctl", "reload", "ssh"])
         if not had_linger:
@@ -188,5 +196,8 @@ if __name__ == "__main__":
     try:
         install(Path(sys.argv[1]).resolve())
     except Exception as error:
-        print("Installation stopped: " + (str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__), file=sys.stderr)
+        detail = str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__
+        if isinstance(error, OSError) and error.filename:
+            detail += ": " + error.filename
+        print("Installation stopped: " + detail, file=sys.stderr)
         sys.exit(1)
