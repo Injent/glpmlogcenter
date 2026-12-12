@@ -21,8 +21,11 @@ import './icons'
 import './layout.css'
 import App from './App.vue'
 
+// Resolve once, before history navigation changes the document URL.
+const base = document.querySelector('base')
+base.href = document.baseURI
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(new URL(base.href).pathname),
   routes: [
     { path: '/tracking', name: 'tracking', component: () => import('./TrackingPage.vue') },
     { path: '/tracking/:trackingId', name: 'tracked-user', component: () => import('./UserPage.vue'), props: true },

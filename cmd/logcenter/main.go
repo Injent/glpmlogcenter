@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -81,8 +83,19 @@ func run() error {
 			if path == "/" || path == "/tracking" || path == "/installations" || path == "/builds" || path == "/settings" ||
 				strings.HasPrefix(path, "/tracking/") || strings.HasPrefix(path, "/installations/") ||
 				strings.HasPrefix(path, "/projects/") {
+				index, err := fs.ReadFile(assets, "index.html")
+				if err != nil {
+					http.Error(w, "Console unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				// The proxy strips the mount prefix. Climb only the SPA route directories.
+				if depth := strings.Count(path, "/") - 1; depth > 0 {
+					base := strings.Repeat("../", depth)
+					index = bytes.Replace(index, []byte(`<base href="./">`), []byte(`<base href="`+base+`">`), 1)
+				}
 				w.Header().Set("Cache-Control", "no-cache")
-				r.URL.Path = "/"
+				http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+				return
 			}
 			console.ServeHTTP(w, r)
 		}),
