@@ -57,6 +57,16 @@ class CommandBoundaryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server.state_read(path)
 
+    def test_backup_uses_only_the_isolated_database_without_password_in_argv(self):
+        url = "postgresql://glpm_workspace:" + "x" * 40 + "@localhost/glpm_workspace?host=/var/run/postgresql&sslmode=disable"
+        env = server.backup_environment(url, {"PATH": "/usr/bin:/bin"})
+        self.assertEqual("glpm_workspace", env["PGDATABASE"])
+        self.assertEqual("/var/run/postgresql", env["PGHOST"])
+        self.assertEqual("x" * 40, env["PGPASSWORD"])
+        for bad in (url.replace("/glpm_workspace?", "/glpm?"), url.replace("localhost", "remote.example")):
+            with self.assertRaises(ValueError):
+                server.backup_environment(bad, {})
+
 
 class DeploymentRecoveryTests(unittest.TestCase):
     def attempt(self, previous, failures):

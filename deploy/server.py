@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import parse_qs, unquote, urlsplit
 
 ACCOUNT = "glpm_workspace"
 IMAGE = "ghcr.io/injent/glpmlogcenter"
@@ -110,12 +111,25 @@ def backup_database(config, state, env):
     destination = directory / (time.strftime("%Y%m%d-%H%M%S") + ".dump")
     try:
         run(["/usr/bin/pg_dump", "--format=custom", "--file", str(destination)],
-            dict(env, PGDATABASE=config["database_url"], PGCONNECT_TIMEOUT="10"), timeout=120)
+            backup_environment(config["database_url"], env), timeout=120)
     except Exception:
         destination.unlink(missing_ok=True)
         raise
     for old in sorted(directory.glob("*.dump"))[:-3]:
         old.unlink()
+
+
+def backup_environment(database_url, env):
+    # libpq does not consistently expand a URI received through PGDATABASE.
+    # Keep the password out of argv and explicitly use the isolated local DB.
+    parsed = urlsplit(database_url)
+    query = parse_qs(parsed.query)
+    if (parsed.scheme not in ("postgres", "postgresql") or parsed.username != ACCOUNT
+            or parsed.path != "/" + ACCOUNT or parsed.hostname != "localhost"
+            or query.get("host") != ["/var/run/postgresql"] or not parsed.password):
+        raise ValueError("Backup must use the isolated local database")
+    return dict(env, PGDATABASE=ACCOUNT, PGUSER=ACCOUNT, PGHOST="/var/run/postgresql", PGPORT="5432",
+                PGPASSWORD=unquote(parsed.password), PGSSLMODE="disable", PGCONNECT_TIMEOUT="10")
 
 
 def deploy(target, auth, config, state, env):
