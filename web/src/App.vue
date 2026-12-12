@@ -53,7 +53,7 @@ let selectionGeneration = 0
 async function api(path, { method = 'GET', body, signal, credential = token.value } = {}) {
   const headers = { Authorization: 'Bearer ' + credential }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const response = await fetch('/v1/admin' + path, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })
+  const response = await fetch(import.meta.env.BASE_URL + 'v1/admin' + path, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     throw new Error(errorText[data.code] || data.message || 'Ошибка запроса (' + response.status + ').')
