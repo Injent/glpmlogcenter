@@ -8,10 +8,9 @@ services:
     environment:
       LISTEN_ADDR: 0.0.0.0:8080
       SQLITE_PATH: /var/lib/logcenter/logcenter.db
-      LOGCENTER_CREDENTIALS:
-      APP_SIGNING_KEY:
-      OPERATOR_KEYS:
-      CI_KEYS:
+      APP_SIGNING_KEY: ${APP_SIGNING_KEY:?Set APP_SIGNING_KEY}
+      OPERATOR_KEYS: ${OPERATOR_KEYS:?Set OPERATOR_KEYS}
+      CI_KEYS: ${CI_KEYS:?Set CI_KEYS}
       DATABASE_URL: ${DATABASE_URL:-}
       APP_TOKEN_ISSUER: ${APP_TOKEN_ISSUER:-glpm}
     volumes:

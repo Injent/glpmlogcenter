@@ -11,21 +11,6 @@ import (
 
 func authConfig() (diagnostics.Config, error) {
 	config := diagnostics.Config{AppIssuer: env("APP_TOKEN_ISSUER", "glpm")}
-	if raw, ok := os.LookupEnv("LOGCENTER_CREDENTIALS"); ok {
-		var keys struct {
-			Operators map[string]string `json:"OPERATOR_KEYS"`
-			CI        map[string]string `json:"CI_KEYS"`
-			Signing   string            `json:"APP_SIGNING_KEY"`
-		}
-		if json.Unmarshal([]byte(raw), &keys) != nil || len(keys.Operators) == 0 ||
-			len(keys.CI) == 0 || len(keys.Signing) < 32 {
-			return config, errors.New("LOGCENTER_CREDENTIALS requires OPERATOR_KEYS, CI_KEYS and APP_SIGNING_KEY")
-		}
-		config.OperatorKeys = keys.Operators
-		config.CIKeys = keys.CI
-		config.AppSigningKey = []byte(keys.Signing)
-		return config, nil
-	}
 	operators, hasOperators := os.LookupEnv("OPERATOR_KEYS")
 	ci, hasCI := os.LookupEnv("CI_KEYS")
 	app, hasApp := os.LookupEnv("APP_SIGNING_KEY")

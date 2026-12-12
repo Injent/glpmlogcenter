@@ -104,7 +104,6 @@ jobs:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
-          LOGCENTER_CREDENTIALS: ${{ secrets.LOGCENTER_CREDENTIALS }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           LOGCENTER_IMAGE: ${{ needs.publish.outputs.image }}
@@ -114,7 +113,6 @@ jobs:
           : "${DEPLOY_HOST:?Set repository variable DEPLOY_HOST}"
           : "${DEPLOY_USER:?Set repository variable DEPLOY_USER}"
           : "${DEPLOY_PORT:?Set repository variable DEPLOY_PORT}"
-          : "${LOGCENTER_CREDENTIALS:?Set repository secret LOGCENTER_CREDENTIALS}"
           : "${DEPLOY_SSH_KEY:?Set repository secret DEPLOY_SSH_KEY}"
           : "${DEPLOY_KNOWN_HOSTS:?Set repository secret DEPLOY_KNOWN_HOSTS}"
           [[ "$DEPLOY_USER" == glpm_workspace ]]
@@ -125,7 +123,7 @@ jobs:
           trap 'rm -rf -- "$ssh_dir"' EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          python3 -c 'import json,os; print(json.dumps({"username":os.environ["GITHUB_ACTOR"],"token":os.environ["REGISTRY_TOKEN"],"credentials":os.environ["LOGCENTER_CREDENTIALS"]}, ensure_ascii=False))' |
+          python3 -c 'import json,os; print(json.dumps({"username":os.environ["GITHUB_ACTOR"],"token":os.environ["REGISTRY_TOKEN"]}))' |
             ssh -T -i "$ssh_dir/key" -l "$DEPLOY_USER" -p "$DEPLOY_PORT" \
               -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o HostKeyAlgorithms=ssh-ed25519 -o ClearAllForwardings=yes -o ForwardAgent=no \

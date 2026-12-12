@@ -69,12 +69,16 @@ def install(payload_path):
         raise RuntimeError("Run this installer with sudo")
     os.umask(0o077)
     payload = json.loads(payload_path.read_text())
-    if not re.fullmatch(r"[A-Za-z0-9_-]{40,100}", payload["databasePassword"]):
-        raise ValueError("Invalid databasePassword")
-    SECRET_VALUES = (payload["databasePassword"],)
+    SECRET_VALUES = tuple(payload[field] for field in ("databasePassword", "appSigningKey", "operatorToken", "ciToken")
+                          if isinstance(payload.get(field), str) and payload[field])
+    for field in ("databasePassword", "appSigningKey", "operatorToken", "ciToken"):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{40,100}", payload[field]):
+            raise ValueError(f"Invalid {field}")
     public = payload["deployPublicKey"].strip()
     if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]+)?", public):
         raise ValueError("Invalid deployment public key")
+    if len({payload[k] for k in ("appSigningKey", "operatorToken", "ciToken", "databasePassword")}) != 4:
+        raise ValueError("Use different keys for each purpose")
     user = pwd.getpwnam(ACCOUNT)
     home = Path(user.pw_dir)
     if set(run(["id", "-nG", ACCOUNT]).split()) != {ACCOUNT}:
@@ -136,7 +140,9 @@ def install(payload_path):
         config = {"port": 8080, "database_url": database_url}
         write(ROOT_CONFIG / "config.json", json.dumps(config), 0o640, gid=user.pw_gid)
         values = {"LISTEN_ADDR": "0.0.0.0:8080", "DATABASE_URL": database_url,
-                  "APP_TOKEN_ISSUER": "glpm"}
+                  "APP_TOKEN_ISSUER": "glpm", "APP_SIGNING_KEY": payload["appSigningKey"],
+                  "OPERATOR_KEYS": json.dumps({"misha": payload["operatorToken"]}, separators=(",", ":")),
+                  "CI_KEYS": json.dumps({"glpm-mobile": payload["ciToken"]}, separators=(",", ":"))}
         write(ROOT_CONFIG / "app.env", "".join(k + "=" + v + "\n" for k, v in values.items()), 0o640, gid=user.pw_gid)
         HELPER.parent.mkdir(mode=0o755, exist_ok=True)
         HELPER.parent.chmod(0o755)
