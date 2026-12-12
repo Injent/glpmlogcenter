@@ -49,7 +49,9 @@ func scanTracking(row scanner, now time.Time, summary bool) (trackingView, error
 	if summary {
 		values = append(values, &t.InstallationCount, &t.RecordCount, &lastContact)
 	}
-	err := row.Scan(values...)
+	if err := row.Scan(values...); err != nil {
+		return trackingView{}, err
+	}
 	t.StartedAt, t.StoppedAt = instant(started), nullableInstant(stoppedAt)
 	t.UploadFrom, t.IntervalSeconds = t.StartedAt.Add(-trackingLookback), defaultUploadSeconds
 	if from.Valid {
@@ -66,7 +68,7 @@ func scanTracking(row scanner, now time.Time, summary bool) (trackingView, error
 	default:
 		t.Status = "tracking"
 	}
-	return t, err
+	return t, nil
 }
 
 func trackingByUser(ctx context.Context, q querySet, projectID, userID string, now time.Time) (trackingView, error) {

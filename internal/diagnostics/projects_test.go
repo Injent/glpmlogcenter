@@ -201,9 +201,13 @@ func testProjectDevices(t *testing.T, server *Server, first, second map[string]s
 	a, b := register(first), register(second)
 	base := "/v1/admin/projects/"
 	left, right := base+first["id"], base+second["id"]
-	payload := map[string]string{"userId": "same-user"}
+	settings := uploadSettings{UploadFrom: time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond), IntervalSeconds: 7}
+	payload := map[string]any{"userId": "same-user", "policy": settings}
 	var card trackingView
 	readResponse(t, call(t, server, "POST", left+"/tracking", operatorKey, payload, 201), &card)
+	if card.uploadSettings != settings {
+		t.Fatalf("new tracking settings lost: %+v", card.uploadSettings)
+	}
 	if card.InstallationCount != 1 {
 		t.Fatal("shared installations")
 	}
