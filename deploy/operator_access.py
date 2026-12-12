@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Restricted human SSH console and service-user runner for LogCenter."""
+"""Restricted LogCenter console on the existing service and database account."""
 import fcntl
 import ipaddress
 import json
@@ -16,9 +16,9 @@ import time
 from urllib.parse import unquote, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
-OPERATOR = 'logcenter_elisey'
 ACCOUNT = 'glpm_workspace'
 HELPER = '/usr/local/libexec/glpm-logcenter-operator.py'
+DEPLOY_HELPER = '/usr/local/libexec/glpm-logcenter.py'
 SERVICE = 'glpm-logcenter.service'
 CONTAINER = 'glpm-logcenter'
 COUNTS = {'50', '100', '200', '500', '1000'}
@@ -156,7 +156,7 @@ def audit(action,status):
     except ValueError:peer='unknown'
     try:
         subprocess.run(['/usr/bin/logger','--tag','glpm-logcenter-operator','--',
-            json.dumps({'operator':OPERATOR,'action':action,'exitStatus':status,'peer':peer})],
+            json.dumps({'operator':ACCOUNT,'action':action,'exitStatus':status,'peer':peer})],
             env={'PATH':'/usr/bin:/bin'},capture_output=True,timeout=3)
     except (OSError,subprocess.SubprocessError):pass
 
@@ -165,10 +165,11 @@ def invoke(parts):
     if parts==['help']:print(HELP);return 0
     if parts==['exit']:return 0
     audit(parts[0],None)
-    result=subprocess.call(['/usr/bin/sudo','-n','-u',ACCOUNT,'--',HELPER,'run',*parts],
-        cwd='/',env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},stdin=subprocess.DEVNULL)
-    audit(parts[0],result)
-    return result
+    try:runner(parts)
+    except Exception:
+        audit(parts[0],1);raise
+    audit(parts[0],0)
+    return 0
 
 
 def main(argv=None):
@@ -177,9 +178,16 @@ def main(argv=None):
         parts=parse(' '.join(argv[1:]))
         if parts[0] not in ('status','logs','restart'):raise ValueError(HELP)
         runner(parts);return 0
-    if argv!=['ssh'] or pwd.getpwuid(os.getuid()).pw_name!=OPERATOR:
+    user=pwd.getpwnam(ACCOUNT)
+    if argv not in (['ssh'],['deploy-ssh']) or os.getuid()!=user.pw_uid:
         raise PermissionError('Доступ запрещён.')
     original=os.environ.get('SSH_ORIGINAL_COMMAND','')
+    if argv==['deploy-ssh'] and original.startswith('deploy '):
+        if not IMAGE.fullmatch(original[len('deploy '):]):raise ValueError('Некорректный образ сервиса.')
+        # Preserve stdin for the registry token and the existing audited deploy protocol.
+        os.execve('/usr/bin/python3',['/usr/bin/python3','-I',DEPLOY_HELPER,'ssh'],
+            dict(environment(user),SSH_ORIGINAL_COMMAND=original))
+        return 0
     if original:
         try:return invoke(parse(original))
         except ValueError:
@@ -195,7 +203,7 @@ def main(argv=None):
             parts=parse(value.rstrip('\r\n'))
             if parts==['exit']:return 0
             invoke(parts)
-        except ValueError:print(HELP,flush=True)
+        except (ValueError,RuntimeError) as error:print(str(error),flush=True)
 
 
 if __name__=='__main__':

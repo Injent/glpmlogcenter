@@ -1,25 +1,25 @@
 #!/usr/bin/python3
-"""Install a dedicated restricted LogCenter operator, without changing CI/DB keys."""
-import base64
+"""Add service operations to the existing account; optionally remove the old operator."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 
-USER='logcenter_elisey'
 ACCOUNT='glpm_workspace'
-HOME=Path('/home')/USER
+OLD_USER='logcenter_elisey'
 HELPER=Path('/usr/local/libexec/glpm-logcenter-operator.py')
-SSH=Path('/etc/ssh/sshd_config.d/61-glpm-logcenter-operator.conf')
-KEYS=Path('/etc/ssh/authorized_keys')/USER
-SUDOERS=Path('/etc/sudoers.d/glpm-logcenter-operator')
-COUNTS=('50','100','200','500','1000')
+DEPLOY_HELPER=Path('/usr/local/libexec/glpm-logcenter.py')
+SSH=Path('/etc/ssh/sshd_config.d/60-glpm-workspace.conf')
+KEYS=Path('/etc/ssh/authorized_keys/glpm_workspace')
+OLD_FILES=(Path('/etc/ssh/sshd_config.d/61-glpm-logcenter-operator.conf'),
+    Path('/etc/ssh/authorized_keys')/OLD_USER,Path('/etc/sudoers.d/glpm-logcenter-operator'))
+DB_OPTIONS=f'restrict,pty,port-forwarding,permitopen="127.0.0.1:5432",command="/usr/bin/python3 -I {HELPER} ssh"'
+CI_OPTIONS=f'restrict,pty,command="/usr/bin/python3 -I {HELPER} deploy-ssh"'
 
 
 def run(args):
@@ -38,14 +38,95 @@ def write(path,data,mode):
     os.replace(temporary,path)
 
 
-def key_line(line):
-    if '\n' in line or '\r' in line:raise ValueError('One public key per line is required')
-    parts=line.split()
-    if len(parts)<2 or parts[0]!='ssh-ed25519':raise ValueError('Expected an Ed25519 public key')
-    raw=base64.b64decode(parts[1],validate=True)
-    if len(raw)!=51 or raw[:19]!=b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20':
-        raise ValueError('Invalid Ed25519 public key')
-    return parts[0]+' '+parts[1]
+def updated_keys(value):
+    result=[];kinds=[]
+    for line in value.splitlines():
+        if not line.strip():continue
+        options,separator,key=line.partition(' ssh-ed25519 ')
+        if not separator or not re.fullmatch(r'[A-Za-z0-9+/=]+(?: [^\r\n]+)?',key):
+            raise ValueError('Unexpected public-key format')
+        if options in ('restrict,port-forwarding,permitopen="127.0.0.1:5432",command="/usr/sbin/nologin"',DB_OPTIONS):
+            options=DB_OPTIONS;kinds.append('database')
+        elif options in ('restrict,command="/usr/bin/python3 -I /usr/local/libexec/glpm-logcenter.py ssh"',CI_OPTIONS):
+            options=CI_OPTIONS;kinds.append('deployment')
+        else:raise ValueError('Unexpected key restrictions; refusing to replace them')
+        result.append(options+' ssh-ed25519 '+key)
+    if sorted(kinds)!=['database','deployment']:raise ValueError('Expected one DB key and one CI key')
+    return '\n'.join(result)+'\n'
+
+
+def updated_ssh(value):
+    result,count=re.subn(r'(?m)^(\s*PermitTTY )no$',r'\1yes',value)
+    if count==0 and re.search(r'(?m)^\s*PermitTTY yes$',value):return value
+    if count!=1:raise ValueError('Expected one existing PermitTTY setting')
+    return result
+
+
+def verify():
+    expected=['forcecommand none','permittty yes','passwordauthentication no',
+        'kbdinteractiveauthentication no','authenticationmethods publickey',
+        'allowtcpforwarding local','permitopen 127.0.0.1:5432','permitlisten none',
+        'allowagentforwarding no','permituserrc no','permituserenvironment no',
+        f'authorizedkeysfile {KEYS}']
+    options=effective(ACCOUNT)
+    assert all(value in options for value in expected),'Incomplete SSH restrictions'
+    assert updated_keys(KEYS.read_text())==KEYS.read_text()
+    assert not any(path.exists() for path in OLD_FILES)
+
+
+def install(source):
+    user=pwd.getpwnam(ACCOUNT)
+    assert user.pw_uid>=1000 and user.pw_shell=='/bin/sh'
+    assert set(os.getgrouplist(ACCOUNT,user.pw_gid))=={user.pw_gid}
+    before_roles={name:effective(name) for name in ('rcfhrz','unlisted_probe')}
+    old_deploy=DEPLOY_HELPER.read_bytes()
+    files=(HELPER,SSH,KEYS,*OLD_FILES)
+    originals={path:(path.read_bytes(),path.stat().st_mode&0o777) if path.exists() else None for path in files}
+    backup=Path(tempfile.mkdtemp(prefix='glpm-workspace-operator-',dir='/var/backups'))
+    for index,(path,data) in enumerate(originals.items()):
+        if data is not None:
+            target=backup/f'{index}-{path.name}';target.write_bytes(data[0]);target.chmod(0o600)
+    (backup/'paths.json').write_text(json.dumps({str(index):str(path) for index,path in enumerate(files)}))
+    try:
+        write(HELPER,source.read_bytes(),0o755)
+        write(KEYS,updated_keys(KEYS.read_text()).encode(),0o644)
+        write(SSH,updated_ssh(SSH.read_text()).encode(),0o644)
+        for path in OLD_FILES:path.unlink(missing_ok=True)
+        run(['/usr/sbin/sshd','-t']);run(['/usr/sbin/visudo','-c'])
+        verify()
+        assert all(effective(name)==old for name,old in before_roles.items()),'Other SSH roles changed'
+        assert DEPLOY_HELPER.read_bytes()==old_deploy,'CI deployment handler changed'
+        run(['/usr/bin/systemctl','reload','ssh'])
+    except BaseException:
+        for path,data in originals.items():
+            if data is None:path.unlink(missing_ok=True)
+            else:write(path,data[0],data[1])
+        run(['/usr/sbin/sshd','-t']);run(['/usr/bin/systemctl','reload','ssh'])
+        raise
+    print(json.dumps({'installed':True,'user':ACCOUNT,'commands':['status','logs','restart','help','exit'],
+        'dbTunnelPreserved':True,'ciDeploymentHandlerUnchanged':True,'sudoRequired':False,
+        'oldOperatorAccessDisabled':True,'backup':str(backup)}))
+
+
+def remove_old_user():
+    # Run only after testing the new SSH entry point with both existing keys.
+    verify()
+    try:user=pwd.getpwnam(OLD_USER)
+    except KeyError:
+        print(json.dumps({'removed':True,'user':OLD_USER,'alreadyAbsent':True}));return
+    home=Path('/home')/OLD_USER
+    assert user.pw_uid>=1000 and user.pw_dir==str(home)
+    assert set(os.getgrouplist(OLD_USER,user.pw_gid))=={user.pw_gid}
+    if home.exists():assert home.resolve()==home and home.is_dir() and home.stat().st_uid==0
+    # Terminate only sessions of the obsolete account, never the service account.
+    subprocess.run(['/usr/bin/loginctl','terminate-user',OLD_USER],cwd='/',capture_output=True,timeout=15)
+    run(['/usr/sbin/userdel',OLD_USER])
+    try:pwd.getpwnam(OLD_USER)
+    except KeyError:pass
+    else:raise RuntimeError('Old account still exists')
+    if home.exists() and not any(home.iterdir()):home.rmdir()
+    print(json.dumps({'removed':True,'user':OLD_USER,'homeRemoved':not home.exists(),
+        'workspacePreserved':pwd.getpwnam(ACCOUNT).pw_uid>=1000}))
 
 
 def main():
@@ -53,81 +134,9 @@ def main():
     source=Path(__file__).with_name('operator_access.py')
     payload=json.loads(Path(sys.argv[1]).read_text())
     assert hashlib.sha256(source.read_bytes()).hexdigest()==payload['helperSha256']
-    public_keys=sorted({key_line(value) for value in payload['keys']})
-    assert public_keys and len(public_keys)<=5
-    before_roles={name:effective(name) for name in ('rcfhrz',ACCOUNT)}
-    workspace_keys=Path('/etc/ssh/authorized_keys/glpm_workspace').read_bytes()
-    old_deploy=Path('/usr/local/libexec/glpm-logcenter.py').read_bytes()
-    created=False
-    try:operator=pwd.getpwnam(USER)
-    except KeyError:
-        run(['/usr/sbin/useradd','--no-create-home','--user-group','--home-dir',str(HOME),
-            '--shell','/bin/sh','--comment','LogCenter restricted operator','--password','*',USER])
-        operator=pwd.getpwnam(USER);created=True
-    assert operator.pw_uid>=1000 and operator.pw_dir==str(HOME) and operator.pw_shell=='/bin/sh'
-    assert set(os.getgrouplist(USER,operator.pw_gid))=={operator.pw_gid},'Operator has unexpected groups'
-    if HOME.exists():
-        assert HOME.is_dir() and not HOME.is_symlink() and HOME.stat().st_uid==0
-    else:HOME.mkdir(mode=0o750)
-    os.chown(HOME,0,operator.pw_gid);HOME.chmod(0o750)
-    backup=Path(tempfile.mkdtemp(prefix='glpm-operator-20261212-',dir='/var/backups'))
-    originals={path:path.read_bytes() if path.exists() else None for path in (HELPER,SSH,KEYS,SUDOERS)}
-    for path,data in originals.items():
-        if data is not None:
-            target=backup/path.name;target.write_bytes(data);target.chmod(0o600)
-    commands=['status','logs',*[f'logs {count}' for count in COUNTS],'restart']
-    sudoers=(f'# Limited LogCenter operations; never root or a general service-user shell.\n'
-        f'Defaults:{USER} env_reset, !setenv\n'+
-        f'{USER} ALL=({ACCOUNT}) NOPASSWD: '+', '.join(str(HELPER)+' run '+command for command in commands)+'\n')
-    ssh=f'''Match User {USER}
-    AllowUsers {USER}
-    AuthenticationMethods publickey
-    PubkeyAuthentication yes
-    PasswordAuthentication no
-    KbdInteractiveAuthentication no
-    DisableForwarding yes
-    AllowTcpForwarding no
-    AllowStreamLocalForwarding no
-    AllowAgentForwarding no
-    X11Forwarding no
-    PermitTunnel no
-    PermitUserRC no
-    PermitTTY yes
-    MaxSessions 2
-    ClientAliveInterval 60
-    ClientAliveCountMax 2
-    ForceCommand {HELPER} ssh
-    AuthorizedKeysFile {KEYS}
-Match all
-'''
-    try:
-        write(HELPER,source.read_bytes(),0o755)
-        write(SUDOERS,sudoers.encode(),0o440)
-        write(KEYS,('\n'.join('restrict,pty '+key for key in public_keys)+'\n').encode(),0o644)
-        write(SSH,ssh.encode(),0o644)
-        run(['/usr/sbin/visudo','-cf',str(SUDOERS)])
-        run(['/usr/sbin/visudo','-c'])
-        run(['/usr/sbin/sshd','-t'])
-        after=effective(USER)
-        expected=['passwordauthentication no','kbdinteractiveauthentication no','authenticationmethods publickey',
-            'disableforwarding yes','allowtcpforwarding no','permittty yes',
-            f'forcecommand {HELPER} ssh',f'authorizedkeysfile {KEYS}',f'allowusers {USER}']
-        assert all(value in after for value in expected),'Effective SSH restrictions are incomplete'
-        assert all(effective(name)==old for name,old in before_roles.items()),'Existing SSH settings changed'
-        assert Path('/etc/ssh/authorized_keys/glpm_workspace').read_bytes()==workspace_keys
-        assert Path('/usr/local/libexec/glpm-logcenter.py').read_bytes()==old_deploy
-        run(['/usr/bin/systemctl','reload','ssh'])
-    except BaseException:
-        for path,data in originals.items():
-            if data is None:path.unlink(missing_ok=True)
-            else:write(path,data,0o440 if path==SUDOERS else (0o755 if path==HELPER else 0o644))
-        run(['/usr/sbin/sshd','-t']);run(['/usr/bin/systemctl','reload','ssh'])
-        if created:run(['/usr/sbin/usermod','--lock',USER])
-        raise
-    print(json.dumps({'installed':True,'user':USER,'keys':len(public_keys),
-        'commands':['status','logs [50|100|200|500|1000]','restart','help','exit'],
-        'interactiveRestrictedConsole':True,'passwordAuthentication':False,'portForwarding':False,
-        'existingDbAndDeployAccessPreserved':True,'backup':str(backup)}))
+    if sys.argv[2:]==['--remove-old-user']:remove_old_user()
+    elif not sys.argv[2:]:install(source)
+    else:raise ValueError('Unknown installer arguments')
 
 
 if __name__=='__main__':main()
